@@ -1,0 +1,216 @@
+// order_book.hpp
+//
+// A limit order book designed for a hot path: pool-allocated order storage
+// (no heap traffic after startup), an array of price levels (O(1) index,
+// cache-sequential -- see the note below on why not std::map), an
+// occupancy bitset for O(1)-ish best-bid/ask, and a zero-allocation
+// match() that writes fills into a caller-provided fixed buffer.
+//
+// Templated on LookupPolicy (see lookup_policies.hpp) so the OrderId ->
+// pool-slot mapping strategy can be swapped and benchmarked independently
+// of everything else -- this is exactly what lets bench/benchmark.cpp
+// compare unordered_map vs a linked list vs direct array indexing without
+// duplicating the book logic three times.
+//
+// Design note on price levels: std::map is a red-black tree -- O(log n)
+// *cache misses* per lookup, because each node is a separate heap
+// allocation with no locality. Order book activity clusters overwhelmingly
+// near the top of book, which is exactly what a contiguous array is good
+// at: O(1) index, sequential in cache, trivially prefetchable. The array
+// only covers a bounded price band around base_price; a production system
+// either widens the window dynamically or falls back to a spillover
+// structure for the rare deep order.
+//
+// Design note on FIFO within a level: orders at one price level are kept
+// in arrival order (price-time priority) using an INDEX-linked doubly
+// linked list threaded through the same pool -- not std::list, which
+// would allocate one node per order. This is a different data structure
+// solving a different problem than the ID lookup above: here we always
+// know which bucket (price level) to look in, and need O(1) insert/
+// remove at a known position plus in-order traversal. Arbitrary-key
+// lookup by OrderId is a different problem, which is why it needs its
+// own policy (see lookup_policies.hpp) rather than reusing this list.
+
+#pragma once
+#include "types.hpp"
+#include "occupancy_bitset.hpp"
+#include <vector>
+#include <array>
+#include <optional>
+#include <span>
+#include <algorithm>
+#include <cstdint>
+
+template <class LookupPolicy, size_t MaxOrders = (1 << 16)>
+class OrderBook {
+public:
+    static constexpr size_t MAX_FILLS = 64;
+    struct Fill { OrderId resting_id; Qty qty; Price price; };
+    struct MatchResult {
+        std::array<Fill, MAX_FILLS> fills;
+        size_t count = 0;
+        bool truncated = false;
+        std::span<const Fill> span() const { return {fills.data(), count}; }
+    };
+
+    OrderBook(Price base_price, Price tick_size, size_t num_levels)
+        : base_price_(base_price), tick_size_(tick_size),
+          bids_(num_levels), asks_(num_levels),
+          bid_occ_(num_levels), ask_occ_(num_levels),
+          pool_(MaxOrders),
+          lookup_(MaxOrders)
+    {
+        for (uint32_t i = 0; i + 1 < pool_.size(); ++i) pool_[i].next = i + 1;
+        pool_.back().next = UINT32_MAX;
+        free_head_ = 0;
+    }
+
+    bool add_order(OrderId id, Side side, Price price, Qty qty) {
+        int idx = level_index(price);
+        if (idx < 0) return false;
+        if (lookup_.contains(id)) return false;
+
+        uint32_t slot = alloc_node();
+        if (slot == UINT32_MAX) return false;
+
+        pool_[slot].order = Order{id, price, qty, side};
+
+        PriceLevel& level = level_at(side, idx);
+        bool was_empty = level.empty();
+        append_to_level(level, slot);
+        if (was_empty) occupancy(side).set(static_cast<size_t>(idx));
+
+        lookup_.insert(id, slot);
+        return true;
+    }
+
+    bool cancel_order(OrderId id) {
+        auto slot_opt = lookup_.find(id);
+        if (!slot_opt) return false;
+        uint32_t slot = *slot_opt;
+        Order& o = pool_[slot].order;
+        int idx = level_index(o.price);
+
+        PriceLevel& level = level_at(o.side, idx);
+        unlink_from_level(level, slot);
+        if (level.empty()) occupancy(o.side).clear(static_cast<size_t>(idx));
+
+        free_node(slot);
+        lookup_.erase(id);
+        return true;
+    }
+
+    // Zero-allocation match: fills go into the caller-provided MatchResult,
+    // capped at MAX_FILLS -- no heap traffic on the hot path.
+    void match(Side aggressor_side, Price limit_price, Qty qty, MatchResult& out) {
+        out.count = 0;
+        out.truncated = false;
+        bool is_buy = (aggressor_side == Side::Buy);
+
+        while (qty > 0) {
+            auto idx_opt = is_buy ? ask_occ_.find_first() : bid_occ_.find_last();
+            if (!idx_opt) break;
+            size_t idx = *idx_opt;
+
+            PriceLevel& level = is_buy ? asks_[idx] : bids_[idx];
+            Price level_price = index_to_price(idx);
+            if (is_buy  && level_price > limit_price) break;
+            if (!is_buy && level_price < limit_price) break;
+
+            uint32_t slot = level.head;
+            while (slot != UINT32_MAX && qty > 0) {
+                uint32_t next_slot = pool_[slot].next;
+                Order& resting = pool_[slot].order;
+
+                Qty traded = std::min(qty, resting.qty);
+                if (out.count < MAX_FILLS) out.fills[out.count++] = {resting.id, traded, level_price};
+                else out.truncated = true;
+
+                resting.qty     -= traded;
+                level.total_qty -= traded;
+                qty              -= traded;
+
+                if (resting.qty == 0) {
+                    unlink_from_level(level, slot);
+                    lookup_.erase(resting.id);
+                    free_node(slot);
+                }
+                slot = next_slot;
+            }
+            if (level.empty()) occupancy(is_buy ? Side::Sell : Side::Buy).clear(idx);
+        }
+    }
+
+    std::optional<Price> best_bid() const {
+        auto idx = bid_occ_.find_last();
+        return idx ? std::optional{index_to_price(*idx)} : std::nullopt;
+    }
+    std::optional<Price> best_ask() const {
+        auto idx = ask_occ_.find_first();
+        return idx ? std::optional{index_to_price(*idx)} : std::nullopt;
+    }
+    Qty qty_at(Side side, Price price) const {
+        int idx = level_index(price);
+        if (idx < 0) return 0;
+        return (side == Side::Buy) ? bids_[idx].total_qty : asks_[idx].total_qty;
+    }
+    Qty best_bid_qty() const { auto i = bid_occ_.find_last(); return i ? bids_[*i].total_qty : 0; }
+    Qty best_ask_qty() const { auto i = ask_occ_.find_first(); return i ? asks_[*i].total_qty : 0; }
+
+    static constexpr const char* lookup_name() { return LookupPolicy::name(); }
+
+private:
+    struct OrderNode {
+        Order    order;
+        uint32_t prev = UINT32_MAX;
+        uint32_t next = UINT32_MAX;
+    };
+    struct PriceLevel {
+        Qty      total_qty = 0;
+        uint32_t head = UINT32_MAX;
+        uint32_t tail = UINT32_MAX;
+        bool     empty() const { return head == UINT32_MAX; }
+    };
+
+    Price base_price_, tick_size_;
+    std::vector<PriceLevel> bids_, asks_;
+    OccupancyBitset bid_occ_, ask_occ_;
+    std::vector<OrderNode> pool_;
+    uint32_t free_head_;
+    LookupPolicy lookup_;
+
+    int level_index(Price price) const {
+        Price diff = price - base_price_;
+        if (diff < 0 || diff % tick_size_ != 0) return -1;
+        size_t idx = static_cast<size_t>(diff / tick_size_);
+        if (idx >= bids_.size()) return -1;
+        return static_cast<int>(idx);
+    }
+    Price index_to_price(size_t idx) const { return base_price_ + static_cast<Price>(idx) * tick_size_; }
+    PriceLevel& level_at(Side side, int idx) { return (side == Side::Buy) ? bids_[idx] : asks_[idx]; }
+    OccupancyBitset& occupancy(Side side) { return (side == Side::Buy) ? bid_occ_ : ask_occ_; }
+
+    uint32_t alloc_node() {
+        if (free_head_ == UINT32_MAX) return UINT32_MAX;
+        uint32_t slot = free_head_;
+        free_head_ = pool_[slot].next;
+        pool_[slot].prev = pool_[slot].next = UINT32_MAX;
+        return slot;
+    }
+    void free_node(uint32_t slot) { pool_[slot].next = free_head_; free_head_ = slot; }
+
+    void append_to_level(PriceLevel& level, uint32_t slot) {
+        pool_[slot].prev = level.tail;
+        pool_[slot].next = UINT32_MAX;
+        if (level.tail != UINT32_MAX) pool_[level.tail].next = slot;
+        else level.head = slot;
+        level.tail = slot;
+        level.total_qty += pool_[slot].order.qty;
+    }
+    void unlink_from_level(PriceLevel& level, uint32_t slot) {
+        uint32_t p = pool_[slot].prev, n = pool_[slot].next;
+        if (p != UINT32_MAX) pool_[p].next = n; else level.head = n;
+        if (n != UINT32_MAX) pool_[n].prev = p; else level.tail = p;
+        level.total_qty -= pool_[slot].order.qty;
+    }
+};
