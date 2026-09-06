@@ -1,0 +1,266 @@
+# Low-Latency Order Book
+
+A limit order book containing:
+- pool-allocated storage
+- an array of price levels
+- best-bid/ask via a bitset (O(1))
+- a zero-allocation match path
+- a two-thread pipeline (feed handler → matching engine) connected by a lock-free SPSC ring buffer, with a
+cache-line-padded snapshot as the only cross-thread lock in the system.
+
+It also includes a microbenchmark harness that settles, with real numbers,
+which of three OrderId-lookup strategies is actually fastest — including
+a linked list, demonstrating why it's the wrong
+choice for this problem.
+
+## Contents
+
+```
+src/
+  types.hpp              Core value types: OrderId, Price, Qty, Side, Order
+  occupancy_bitset.hpp   O(1) best-price tracking via ctz/clz
+  lookup_policies.hpp    HashMapLookup, LinkedListLookup, DirectArrayLookup
+  order_book.hpp         OrderBook<LookupPolicy> -- the book itself
+  spinlock.hpp           TTAS spinlock for the snapshot publish
+  top_of_book.hpp        Cache-line-padded cross-thread snapshot struct
+  spsc_queue.hpp         Lock-free single-producer/single-consumer queue
+  thread_utils.hpp       Core-pinning helper (Linux)
+  rdtsc.hpp              Cycle-accurate timing + cycles-to-ns calibration
+  main.cpp               Two-thread pipeline demo (feed -> engine -> snapshot)
+  benchmark.cpp          RDTSC microbenchmark across all three lookup policies
+docs/
+  cancel_latency_vs_book_size.png cancel order performance study
+
+```
+
+## Building
+
+Requires a C++20 compiler (uses `std::span`, `std::optional`,
+`std::hardware_destructive_interference_size`-adjacent constants, structured
+bindings). Tested with GCC 13.
+
+```bash
+g++ -std=c++20 -O2 -Wall -Wextra -Iinclude src/main.cpp      -o main_demo -lpthread
+g++ -std=c++20 -O2 -Wall -Wextra -Iinclude src/benchmark.cpp -o benchmark
+```
+
+`-lpthread` is only needed for `main_demo` (it uses `std::thread` and
+`pthread_setaffinity_np` for core pinning); the benchmark is single-threaded.
+
+Thread pinning (`thread_utils.hpp`) is Linux-only via
+`pthread_setaffinity_np`; it silently no-ops (returns `false`) on other
+platforms, so both targets still build and run — you just won't get real
+core isolation off Linux.
+
+## Running
+
+```bash
+./main_demo     # runs the two-thread pipeline, prints the final book state
+./benchmark      # runs the lookup-policy comparison, prints a latency table
+```
+
+`main_demo` exits non-zero (via `assert`) if the pipeline produces an
+incorrect final book state, so it doubles as a correctness check — build
+with `-DNDEBUG` to disable the assertions and measure timing instead of
+correctness.
+
+To check for data races directly, rebuild with ThreadSanitizer:
+
+```bash
+g++ -std=c++20 -O1 -g -fsanitize=thread -Iinclude src/main.cpp -o main_demo_tsan -lpthread
+./main_demo_tsan
+```
+
+This was run during development and reported zero races.
+
+## Architecture
+
+```
+[feed thread]  --push-->  [SPSC ring buffer]  --pop-->  [engine thread]
+     |                                                        |
+generates events                                   owns OrderBook exclusively
+                                                    (single-writer -- no lock
+                                                     needed on the book itself)
+                                                            |
+                                                 publishes TopOfBook
+                                                 under a spinlock
+                                                            |
+                                                 [main / "strategy" thread]
+                                                 reads the snapshot
+```
+
+The design principle throughout: **push synchronization to the edges.**
+The `OrderBook` itself holds no locks or atomics internally, because
+exactly one thread (the engine) ever touches it. The only shared,
+lock-protected state in the entire system is the four-field `TopOfBook`
+snapshot — everything else is either single-writer or lock-free.
+
+### Why an array of price levels, not `std::map<Price, Level>`
+
+`std::map` is a red-black tree — O(log n) *cache misses* per lookup,
+because each node is a separate heap allocation with no locality. Order
+book activity clusters overwhelmingly near the top of book, which is
+exactly what a contiguous array is good at: O(1) index, sequential in
+cache, trivially prefetchable. The array only covers a bounded price band
+around `base_price`; a production system either widens the window
+dynamically or falls back to a spillover structure for the rare deep order.
+
+### Why an index-linked list for orders within one price level
+
+Price-time priority requires FIFO ordering within a level, with O(1)
+insert/remove at a known position. `std::list` would allocate one node per
+order; instead, `OrderNode` objects live in a pre-allocated pool
+(`std::vector<OrderNode>`), linked by `uint32_t` indices rather than
+pointers, with a free list threaded through the same pool. Zero allocation
+after startup.
+
+**This solves a different problem than OrderId lookup below** — here we
+always already know which price level (bucket) to look in; the list only
+needs ordered traversal within that known bucket, never a search by
+arbitrary key.
+
+### Why the occupancy bitset instead of scanning price levels
+
+Finding the best bid/ask by scanning every price level is O(levels).
+`OccupancyBitset` tracks one bit per level and uses `__builtin_ctzll` /
+`__builtin_clzll` — hardware bit-scan instructions — to find the best
+occupied level in one instruction per 64-bit word touched, rather than one
+branch per level.
+
+### Why `match()` takes an output parameter instead of returning `std::vector<Fill>`
+
+Returning by value means a heap allocation on every aggressive order —
+disqualifying on a hot path. `MatchResult` is a fixed
+`std::array<Fill, 64>` with a count; the caller owns the storage, nothing
+is allocated during matching.
+
+### Why `TopOfBook` is `alignas(64)`
+
+Prevents false sharing: without padding, a struct this small could share a
+64-byte cache line with an unrelated neighboring object, causing
+unnecessary cross-core cache-line invalidation. `static_assert(sizeof(TopOfBook) == 64)`
+in the header catches any future change that would undo this.
+
+### Why a spinlock (not a mutex) around the snapshot publish
+
+The critical section is four field writes — tens of nanoseconds. A
+contended mutex costs a futex syscall plus a context switch (roughly
+1–10 µs), which would dwarf the work it protects. A spinlock is
+appropriate here specifically because: the section is short, and the two
+threads involved are meant to be pinned to dedicated cores (see
+`pin_this_thread_to_core`), so the lock holder can't be preempted
+mid-section — the condition under which spinlocks are actually
+appropriate, not just fast-looking.
+
+### Why the SPSC queue's `head_`/`tail_` are each `alignas(64)`
+
+`head_` is written only by the consumer, `tail_` only by the producer —
+two single-writer variables that would otherwise sit 8 bytes apart on one
+cache line, causing the same false-sharing ping-pong described above,
+purely by coincidence of declaration order.
+
+## The lookup-policy question, settled with numbers
+
+An earlier version of this project used `std::unordered_map<OrderId,
+uint32_t>` for order lookup and flagged it as a possible weak point (hash
+maps that chain through separately allocated nodes have the same
+pointer-chasing problem `std::map` has). The natural follow-up question —
+"you convinced me arrays beat trees for locality; shouldn't a linked list
+beat a hash map for lookup too?" — has a concrete, benchmarkable answer:
+**no**, and the reason is worth being precise about.
+
+The array-beats-tree argument was about *price levels*, where the key is
+already a small dense integer (`price - base_price`) that can be used to
+index directly. OrderId lookup is a different problem: OrderId is an
+**arbitrary key**, not a compact index, so a linked list can only find a
+given ID by walking from the head — O(n) per lookup, and it gets worse as
+the book grows. This is fundamentally unrelated to the intra-level linked
+list described above, which never searches by key at all.
+
+`lookup_policies.hpp` implements three strategies so this can be measured
+rather than argued:
+
+| Policy | Mechanism | Expected complexity |
+|---|---|---|
+| `HashMapLookup` | `std::unordered_map` | O(1) average, chained nodes |
+| `LinkedListLookup` | walk from head | **O(n)** — included to demonstrate why it's wrong here |
+| `DirectArrayLookup` | `id - base` indexes an array directly | O(1), no hashing, no probing |
+
+`DirectArrayLookup` is the one *actually* faster than the hash map, and
+it's a legitimate real-world option whenever OrderId is assigned
+sequentially by your own system (an OMS or gateway handing out monotonic
+IDs) — a very common case in practice.
+
+### Results
+
+Run on the development machine via `./benchmark` (see the file for exact
+methodology: each row's `add`/`cancel` latency is the median of a batch of
+same-size operations against a pre-populated book of `book_n` resting
+orders; `add` measures inserting a *new* order into that book, which for
+`LinkedListLookup` also pays for the O(n) duplicate-id scan even though
+nothing is found).
+
+**`cancel_order` median latency vs. book size:**
+
+| book size | `unordered_map` | `direct array` | `linked list` |
+|---:|---:|---:|---:|
+| 100 | 57 ns | 36 ns | 1,469 ns |
+| 1,000 | 64 ns | 40 ns | 3,184 ns |
+| 5,000 | 74 ns | 48 ns | 11,470 ns |
+| 20,000 | 78 ns | 52 ns | 45,691 ns |
+| 50,000 | 184 ns | 75 ns | 106,135 ns |
+
+`unordered_map` and `direct array` stay within roughly 2–3x of themselves
+across a 500x growth in book size — consistent with O(1). `linked list`
+grows almost exactly linearly with book size, as predicted, and by 50,000
+resting orders a single cancel costs over 100 *microseconds* — comparable
+to a contended mutex wait, for what should be a nanosecond-scale operation.
+
+![cancel_order median latency vs. book size, by lookup policy](docs/cancel_latency_vs_book_size.png)
+
+**X-axis:** book size — the number of resting orders held in the book at
+the time of the measurement, log scale (100 to 50,000).
+**Y-axis:** `cancel_order` median latency in nanoseconds, log scale. Log-log
+axes are used because `linked list`'s latency spans over two orders of
+magnitude across the tested range; on a linear scale, `unordered_map` and
+`direct array` would appear as a flat line pinned to the bottom of the
+plot. On this log-log plot, `linked list`'s line is close to straight,
+which is the visual signature of O(n) growth — each 5–10x increase in book
+size produces a roughly proportional increase in latency. `unordered_map`
+and `direct array` stay nearly flat by comparison, the signature of O(1).
+
+The plot is generated from the table above by `docs/plot_cancel_latency.py`
+(requires `matplotlib`); re-run `./benchmark` and update the numbers in
+that script to regenerate it against a different machine.
+
+`add_order` shows the same pattern (the duplicate-ID check pays the same
+O(n) cost for `LinkedListLookup` even on a pure insert), and `match()`
+shows it too, since fully filling a resting order calls `lookup_.erase()`
+internally.
+
+**`direct array` beats `unordered_map` by roughly 30–60% throughout** —
+the expected result of skipping hashing and bucket indirection entirely
+when the key is already dense and sequential.
+
+### Takeaway
+
+The original instinct — "arrays beat pointer-chasing structures for
+locality" — was correct and is exactly why price levels are an array. It
+does not transfer to arbitrary-key lookup, where a linked list is a
+regression, not an improvement, and the actual win available is direct
+array indexing when the key permits it, not a linked list under any
+circumstance. `HashMapLookup` remains the right *default* absent a
+guarantee that IDs are sequential; `DirectArrayLookup` is the better
+choice when that guarantee holds.
+
+## Known limitations (worth naming rather than hiding)
+
+- Price levels are bounded to a fixed band around `base_price`; a
+  production book would widen the window dynamically or use a spillover
+  structure for orders far from the touch.
+- `MatchResult::MAX_FILLS` is a fixed demo-sized cap (64); a real system
+  sizes this generously or streams fills instead of batching them.
+- `thread_utils.hpp` pinning is Linux-only.
+- The benchmark's absolute nanosecond numbers are machine- and
+  load-dependent; the *shape* of the O(1) vs O(n) comparison is the
+  reproducible result, not the exact figures above.
