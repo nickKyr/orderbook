@@ -162,23 +162,32 @@ public:
 private:
     struct OrderNode {
         Order    order;
-        uint32_t prev = UINT32_MAX;
-        uint32_t next = UINT32_MAX;
+        uint32_t prev = UINT32_MAX; // index into pool_ for the previous order in this level
+        uint32_t next = UINT32_MAX; // index into pool_ for the next order in this level
     };
     struct PriceLevel {
         Qty      total_qty = 0;
-        uint32_t head = UINT32_MAX;
-        uint32_t tail = UINT32_MAX;
+        uint32_t head = UINT32_MAX; // index  into pool_ of the first (oldest) order at this price level
+        uint32_t tail = UINT32_MAX; // index  into pool_ of the last (newest) order at this price level
         bool     empty() const { return head == UINT32_MAX; }
     };
 
     Price base_price_, tick_size_;
-    std::vector<PriceLevel> bids_, asks_;
+    std::vector<PriceLevel> bids_, asks_; // index here = (price - base_price_) / tick_size_; level at that index
     OccupancyBitset bid_occ_, ask_occ_;
+
+    // for a specific order, pool_[slot] is the node containing that order;
+    // Many orders at the same price level are linked together via prev/next in the same pool_ array, not consecutive in memory.
+    // The pool is preallocated to MaxOrders, and free slots are managed via a free list, free_head_
+    // DO NOT add or remove entries from pool_ using .insert and .erase, BUT re-write on the erased entries: use only [] operator O(1) time, no heap traffic.
     std::vector<OrderNode> pool_;
-    uint32_t free_head_;
+    uint32_t free_head_; // the index of the first free slot in pool_
     LookupPolicy lookup_;
 
+    // functions to convert between price and index, and to get the level at a given index for a given side.
+    // level_index() returns -1 if the price is out of range or not aligned with tick_size_. index_to_price()
+    // converts an index back to a price. level_at() returns a reference to the PriceLevel at the given index for the given side.
+    // occupancy() returns a reference to the OccupancyBitset for the given side.
     int level_index(Price price) const {
         Price diff = price - base_price_;
         if (diff < 0 || diff % tick_size_ != 0) return -1;
@@ -190,6 +199,9 @@ private:
     PriceLevel& level_at(Side side, int idx) { return (side == Side::Buy) ? bids_[idx] : asks_[idx]; }
     OccupancyBitset& occupancy(Side side) { return (side == Side::Buy) ? bid_occ_ : ask_occ_; }
 
+    // Pool management: alloc_node() returns a free slot index, or UINT32_MAX if the pool is exhausted.
+    // free_node() returns a slot to the free list. append_to_level() adds a node to the end of a price level's linked list,
+    // updating total_qty. unlink_from_level() removes a node from a price level's linked list, updating total_qty.
     uint32_t alloc_node() {
         if (free_head_ == UINT32_MAX) return UINT32_MAX;
         uint32_t slot = free_head_;
@@ -199,6 +211,7 @@ private:
     }
     void free_node(uint32_t slot) { pool_[slot].next = free_head_; free_head_ = slot; }
 
+    // Append a node to the end of a price level's linked list. If the level was empty, set head and tail to this slot. Update total_qty.
     void append_to_level(PriceLevel& level, uint32_t slot) {
         pool_[slot].prev = level.tail;
         pool_[slot].next = UINT32_MAX;

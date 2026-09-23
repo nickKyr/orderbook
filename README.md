@@ -95,6 +95,19 @@ exactly one thread (the engine) ever touches it. The only shared,
 lock-protected state in the entire system is the four-field `TopOfBook`
 snapshot — everything else is either single-writer or lock-free.
 
+All orders are stored in `pool_` which is of type `std::vector<OrderNode>`. 
+Orders of the same price level are not stored in a consecutive order, 
+but follow a FIFO approach (doubly linked list), jumping from pool_[m]
+to pool_[n] by using the `[]` operator. Vector functions like `erase` and 
+`insert` at random locations are not used; elements to be deleted are marked and overwritten by using `[]`.
+
+Another two data structures, `bids_`, `asks_` which are of type `std::vector<PriceLevel>` are used 
+for indicating which order in the `pool_` is the first and the last one for a specific price level.
+If we know the first one (`head`), we know where to start from, this will have an index pointing to the next one (`next`),
+until we reach the last one (`tail`)
+
+![Order book structure](docs/orderbook_structure.svg)
+
 ### Why an array of price levels, not `std::map<Price, Level>`
 
 `std::map` is a red-black tree — O(log n) *cache misses* per lookup,
@@ -110,7 +123,7 @@ dynamically or falls back to a spillover structure for the rare deep order.
 Price-time priority requires FIFO ordering within a level, with O(1)
 insert/remove at a known position. `std::list` would allocate one node per
 order; instead, `OrderNode` objects live in a pre-allocated pool
-(`std::vector<OrderNode>`), linked by `uint32_t` indices rather than
+(`std::vector<>`), linked by `uint32_t` indices rather than
 pointers, with a free list threaded through the same pool. Zero allocation
 after startup.
 
