@@ -88,6 +88,7 @@ generates events                                   owns OrderBook exclusively
                                                  [main / "strategy" thread]
                                                  reads the snapshot
 ```
+![Threading ownership](docs/threading_ownership_map.svg)
 
 The design principle throughout: **push synchronization to the edges.**
 The `OrderBook` itself holds no locks or atomics internally, because
