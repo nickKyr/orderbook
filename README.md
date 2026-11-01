@@ -59,6 +59,21 @@ Thread pinning (`thread_utils.hpp`) is Linux-only via
 `pthread_setaffinity_np`; it silently no-ops (returns `false`) on other
 platforms, so all targets still build and run.
 
+## Exporting and plotting benchmark results
+
+```bash
+./build/benchmark --csv docs/lookup.csv
+python3 docs/plot_lookup.py docs/lookup.csv docs/          # needs matplotlib
+python3 docs/plot_lookup.py --from-log old_output.txt docs/  # plot a saved text run
+```
+
+The CSV has one row per (op, policy, book size): `samples, min, median,
+p99, p999, max, mean, batch_mean` (ns). `batch_mean` times 50 operations at
+once, so it stays accurate when a single operation is shorter than the clock
+can resolve. On Apple Silicon the clock ticks every 41.67 ns, so single-op
+medians there are tick counts. The plot script detects the tick and shades
+the region below it.
+
 ## Running
 
 ```bash
