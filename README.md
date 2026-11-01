@@ -3,7 +3,7 @@
 A limit order book containing:
 - pool-allocated storage
 - an array of price levels
-- best-bid/ask via a bitset (O(1))
+- best-bid/ask via an occupancy bitset (one bit-scan instruction per 64 price levels)
 - a zero-allocation match path
 - a two-thread pipeline (feed handler → matching engine) connected by a lock-free SPSC ring buffer, with a
 cache-line-padded snapshot as the only cross-thread lock in the system.
@@ -27,9 +27,16 @@ src/
   thread_utils.hpp       Core-pinning helper (Linux)
   rdtsc.hpp              Cycle-accurate timing + cycles-to-ns calibration
   main.cpp               Two-thread pipeline demo (feed -> engine -> snapshot)
-  benchmark.cpp          RDTSC microbenchmark across all three lookup policies
+  benchmark.cpp          Microbenchmark across all three lookup policies (--csv export)
+tests/
+  order_book_test.cpp    Unit, known-bug and randomized differential tests (GoogleTest)
 docs/
-  cancel_latency_vs_book_size.png cancel order performance study
+  plot_lookup.py                             CSV (or saved text run) -> figures
+  baseline_lookup.csv                        Baseline benchmark data for the figures
+  baseline_lookup.txt                        Console output of the same run
+  lookup_add_cancel_vs_book_size[_dark].png  Mean add/cancel latency vs book size
+  lookup_tail_spread[_dark].png              Median and min..p99 spread per policy
+CMakeLists.txt           Build, tests, sanitizer switch
 
 ```
 
@@ -77,23 +84,18 @@ the region below it.
 ## Running
 
 ```bash
-./main_demo     # runs the two-thread pipeline, prints the final book state
-./benchmark      # runs the lookup-policy comparison, prints a latency table
+./build/main_demo     # runs the two-thread pipeline, prints the final book state
+./build/benchmark     # runs the lookup-policy comparison, prints a latency table
+./build/unit_tests    # runs the test suite
 ```
 
 `main_demo` exits non-zero (via `assert`) if the pipeline produces an
-incorrect final book state, so it doubles as a correctness check — build
-with `-DNDEBUG` to disable the assertions and measure timing instead of
-correctness.
+incorrect final book state, so it doubles as a correctness check. A Release
+build defines `NDEBUG`, which disables those assertions; use the Debug or
+sanitizer builds when you want them checked.
 
-To check for data races directly, rebuild with ThreadSanitizer:
-
-```bash
-g++ -std=c++20 -O1 -g -fsanitize=thread -Iinclude src/main.cpp -o main_demo_tsan -lpthread
-./main_demo_tsan
-```
-
-This was run during development and reported zero races.
+To check for data races, use the ThreadSanitizer build from **Building**
+(`-DOB_SANITIZE=thread`) and run `./build-tsan/main_demo`.
 
 ## Architecture
 
@@ -229,54 +231,68 @@ IDs) — a very common case in practice.
 
 ### Results
 
-Run on the development machine via `./benchmark` (see the file for exact
-methodology: each row's `add`/`cancel` latency is the median of a batch of
-same-size operations against a pre-populated book of `book_n` resting
-orders; `add` measures inserting a *new* order into that book, which for
-`LinkedListLookup` also pays for the O(n) duplicate-id scan even though
-nothing is found).
+These are the baseline figures, measured before any of the planned
+optimizations. They're kept as the reference that later changes are compared
+against.
 
-**`cancel_order` median latency vs. book size:**
+- **Machine:** `<Mac model, chip>`, macOS `<version>`, Apple clang `<version>`, Release build
+- **Command:** `./build/benchmark --csv docs/baseline_lookup.csv | tee docs/baseline_lookup.txt`
+- **Figures:** `python3 docs/plot_lookup.py docs/baseline_lookup.csv docs/`
 
-| book size | `unordered_map` | `direct array` | `linked list` |
-|---:|---:|---:|---:|
-| 100 | 57 ns | 36 ns | 1,469 ns |
-| 1,000 | 64 ns | 40 ns | 3,184 ns |
-| 5,000 | 74 ns | 48 ns | 11,470 ns |
-| 20,000 | 78 ns | 52 ns | 45,691 ns |
-| 50,000 | 184 ns | 75 ns | 106,135 ns |
+**Methodology.** Each book is pre-populated with `book_n` resting orders, each
+on its own price level. `add` inserts a *new* order into that book; for
+`LinkedListLookup` this also pays for the O(n) duplicate-id scan even though
+nothing is found. `cancel` removes up to 500 of the resting orders in
+shuffled order. Each operation is timed individually, and the same operations
+are also timed in batches of 50 on an identical fresh book. A discarded
+warm-up pass runs first.
 
-`unordered_map` and `direct array` stay within roughly 2–3x of themselves
-across a 500x growth in book size — consistent with O(1). `linked list`
-grows almost exactly linearly with book size, as predicted, and by 50,000
-resting orders a single cancel costs over 100 *microseconds* — comparable
-to a contended mutex wait, for what should be a nanosecond-scale operation.
+**About the clock.** On Apple Silicon the timer ticks every 41.67 ns
+(24 MHz), so a single add or cancel usually reads as 0 or 1 tick, and a
+per-operation median there is a tick count, not a latency. The figures
+therefore plot the **batched mean** (elapsed time for 50 operations ÷ 50),
+which stays accurate below one tick. The shaded band marks everything shorter
+than one tick. Batched means measure throughput: consecutive operations
+overlap in the CPU, so they read somewhat lower than single-operation
+latency. On x86 the cycle counter resolves well below 1 ns, and the
+per-operation numbers can be read directly.
 
-![cancel_order median latency vs. book size, by lookup policy](docs/cancel_latency_vs_book_size.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/lookup_add_cancel_vs_book_size_dark.png">
+  <img alt="Mean add_order and cancel_order latency vs book size for unordered_map, linked list and direct array" src="docs/lookup_add_cancel_vs_book_size.png">
+</picture>
 
-**X-axis:** book size — the number of resting orders held in the book at
-the time of the measurement, log scale (100 to 50,000).
-**Y-axis:** `cancel_order` median latency in nanoseconds, log scale. Log-log
-axes are used because `linked list`'s latency spans over two orders of
-magnitude across the tested range; on a linear scale, `unordered_map` and
-`direct array` would appear as a flat line pinned to the bottom of the
-plot. On this log-log plot, `linked list`'s line is close to straight,
-which is the visual signature of O(n) growth — each 5–10x increase in book
-size produces a roughly proportional increase in latency. `unordered_map`
-and `direct array` stay nearly flat by comparison, the signature of O(1).
+Both axes are logarithmic, because the linked list spans more than two orders
+of magnitude over the tested range. On log-log axes its line is close to
+straight, which is the visual signature of O(n) growth: each 5–10× increase in
+book size gives a roughly proportional increase in latency, reaching around
+100 µs per cancel at 50,000 resting orders. That's comparable to a contended
+mutex wait, for what should be a nanosecond-scale operation. `unordered_map`
+and `direct array` stay roughly flat across a 500× growth in book size, the
+signature of O(1).
 
-The plot is generated from the table above by `docs/plot_cancel_latency.py`
-(requires `matplotlib`); re-run `./benchmark` and update the numbers in
-that script to regenerate it against a different machine.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/lookup_tail_spread_dark.png">
+  <img alt="Per-operation median with whiskers from min to p99, per policy and book size" src="docs/lookup_tail_spread.png">
+</picture>
 
-`add_order` shows the same pattern (the duplicate-ID check pays the same
-O(n) cost for `LinkedListLookup` even on a pure insert), and `match()`
-shows it too, since fully filling a resting order calls `lookup_.erase()`
-internally.
+The second figure shows how predictable each policy is: dot = median, whisker =
+min to p99. For a trading system the p99 matters as much as the median: it's
+what a strategy pays on a bad tick. The linked list's spread widens with book
+size, since a cancel's cost depends on where the order sits in the list. Points
+inside the shaded band are below the clock's resolution and read as 0 or 1 tick.
 
-**`direct array` beats `unordered_map` by roughly 30–60% throughout** —
-the expected result of skipping hashing and bucket indirection entirely
-when the key is already dense and sequential.
+The raw numbers for every operation, policy and book size, including p99.9,
+max and batched means, are in `docs/baseline_lookup.csv`.
+
+`add_order` shows the same pattern as `cancel_order` (the duplicate-ID check
+pays the same O(n) cost for `LinkedListLookup` even on a pure insert), and
+`match()` shows it too, since fully filling a resting order calls
+`lookup_.erase()` internally.
+
+**`direct array` beats `unordered_map` at every book size** in this run, the
+expected result of skipping hashing and bucket indirection entirely when the
+key is already dense and sequential.
 
 ### Takeaway
 
@@ -300,3 +316,5 @@ choice when that guarantee holds.
 - The benchmark's absolute nanosecond numbers are machine- and
   load-dependent; the *shape* of the O(1) vs O(n) comparison is the
   reproducible result, not the exact figures above.
+- On Apple Silicon the 41.67 ns clock can't resolve a single add or cancel;
+  use the batched means (CSV column `batch_mean`) there.
