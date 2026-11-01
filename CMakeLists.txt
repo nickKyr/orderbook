@@ -11,7 +11,8 @@ endif()
 # Sanitizers: -DOB_SANITIZE=address,undefined  or  -DOB_SANITIZE=thread
 set(OB_SANITIZE "" CACHE STRING "Sanitizer list passed to -fsanitize=, or empty")
 
-add_compile_options(-Wall -Wextra -Wpedantic -Werror)
+add_library(ob_warnings INTERFACE)
+target_compile_options(ob_warnings INTERFACE -Wall -Wextra -Wpedantic -Werror)
 if(OB_SANITIZE)
   add_compile_options(-fsanitize=${OB_SANITIZE} -fno-omit-frame-pointer -g)
   add_link_options(-fsanitize=${OB_SANITIZE})
@@ -24,10 +25,10 @@ add_library(orderbook INTERFACE)
 target_include_directories(orderbook INTERFACE src)
 
 add_executable(main_demo src/main.cpp)
-target_link_libraries(main_demo PRIVATE orderbook Threads::Threads)
+target_link_libraries(main_demo PRIVATE orderbook ob_warnings Threads::Threads)
 
 add_executable(benchmark src/benchmark.cpp)
-target_link_libraries(benchmark PRIVATE orderbook)
+target_link_libraries(benchmark PRIVATE orderbook ob_warnings)
 
 # ---- tests ----
 include(FetchContent)
@@ -39,6 +40,6 @@ FetchContent_MakeAvailable(googletest)
 
 enable_testing()
 add_executable(unit_tests tests/order_book_test.cpp)
-target_link_libraries(unit_tests PRIVATE orderbook GTest::gtest_main)
+target_link_libraries(unit_tests PRIVATE orderbook ob_warnings GTest::gtest_main)
 include(GoogleTest)
 gtest_discover_tests(unit_tests)
