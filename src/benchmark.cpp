@@ -13,6 +13,17 @@
 // list scan for that policy.
 //
 // See README.md for how to run this and how to read the output.
+//
+// Usage:  ./benchmark [--csv results.csv]
+//   --csv  also writes one row per (op, policy, book_n) with min, median,
+//          p99, p99.9, max, mean and batched mean, for docs/plot_lookup.py.
+//
+// Coarse clocks: on Apple Silicon the fallback clock ticks every 41.67 ns
+// (24 MHz), so a single add/cancel usually reads as 0 or 1 tick and the
+// per-op median is a tick count, not a latency. The harness therefore
+// (1) measures and prints the clock resolution, and (2) also times batches
+// of BATCH operations and reports batch_mean = elapsed / BATCH, which stays
+// accurate when one operation is shorter than a tick.
 
 #include "types.hpp"
 #include "lookup_policies.hpp"
@@ -25,9 +36,14 @@
 #include <iostream>
 #include <iomanip>
 #include <string>
+#include <fstream>
+#include <cstring>
+#include <cmath>
 
 struct Stats {
     double min_ns, median_ns, p99_ns, mean_ns;
+    double p999_ns = 0, max_ns = 0;
+    size_t samples = 0;
 };
 
 Stats compute_stats(std::vector<uint64_t> cycles, double cycles_per_ns) {
@@ -35,15 +51,79 @@ Stats compute_stats(std::vector<uint64_t> cycles, double cycles_per_ns) {
     size_t n = cycles.size();
     double sum = 0;
     for (auto c : cycles) sum += c;
-    return Stats{
+    Stats s{
         cycles.front() / cycles_per_ns,
         cycles[n / 2] / cycles_per_ns,
         cycles[static_cast<size_t>(n * 0.99)] / cycles_per_ns,
         (sum / n) / cycles_per_ns
     };
+    s.p999_ns = cycles[std::min(n - 1, static_cast<size_t>(n * 0.999))] / cycles_per_ns;
+    s.max_ns  = cycles.back() / cycles_per_ns;
+    s.samples = n;
+    return s;
+}
+
+// ---- CSV export (optional, --csv <path>) ----------------------------------
+std::ofstream g_csv;
+bool g_emit = true;   // false during the warm-up pass
+
+void csv_row(const char* op, const char* policy, size_t n, const Stats& s, double batch_mean_ns) {
+    if (!g_emit || !g_csv.is_open()) return;
+    const std::string name(policy, std::strcspn(policy, "("));   // "unordered_map (chaining...)" -> "unordered_map "
+    g_csv << op << ',' << name.substr(0, name.find_last_not_of(' ') + 1) << ',' << n << ',' << s.samples << ','
+          << s.min_ns << ',' << s.median_ns << ',' << s.p99_ns << ',' << s.p999_ns << ','
+          << s.max_ns << ',' << s.mean_ns << ',' << batch_mean_ns << '\n';
+}
+
+// What the clock can resolve. `floor` = smallest non-zero difference between
+// two back-to-back reads (resolution or read overhead, whichever is larger).
+// `quantized` = every difference is a whole multiple of the floor, i.e. the
+// clock ticks coarsely (Apple Silicon: 41.67 ns) rather than per cycle (x86 TSC).
+struct ClockInfo { double floor_ns; bool quantized; };
+ClockInfo measure_clock(double cycles_per_ns) {
+    std::vector<uint64_t> d;
+    d.reserve(100000);
+    for (int i = 0; i < 100000; ++i) {
+        uint64_t a = rdtsc(), b = rdtsc();
+        while (b == a) b = rdtsc();
+        d.push_back(b - a);
+    }
+    const uint64_t f = *std::min_element(d.begin(), d.end());
+    // A coarse clock reported in whole ns reads 41 or 42 for one 41.67 ns tick,
+    // so estimate the tick as the mean of the one-tick readings, then check
+    // that every reading is a whole number of ticks (to within rounding).
+    double sum = 0; size_t cnt = 0;
+    for (uint64_t x : d) if (x <= f + 1) { sum += static_cast<double>(x); ++cnt; }
+    const double tick = sum / static_cast<double>(cnt);
+    size_t on_grid = 0;
+    for (uint64_t x : d) {
+        const double k = std::round(static_cast<double>(x) / tick);
+        on_grid += std::abs(static_cast<double>(x) - k * tick) <= 1.5;
+    }
+    return {tick / cycles_per_ns, f >= 8 && on_grid > d.size() * 99 / 100};
+}
+
+// Times `count` calls of op(i) in chunks of BATCH and returns the mean ns per op.
+// This is a THROUGHPUT figure: consecutive ops overlap in the out-of-order
+// core, so it reads lower than single-op latency. Per-op samples, on the other
+// hand, include the timer's own floor. The true latency lies between the two.
+constexpr size_t BATCH = 50;
+template <class Op>
+double batched_mean_ns(size_t count, double cycles_per_ns, Op op) {
+    uint64_t total = 0;
+    size_t done = 0;
+    while (done < count) {
+        size_t k = std::min(BATCH, count - done);
+        uint64_t t0 = rdtsc();
+        for (size_t j = 0; j < k; ++j) op(done + j);
+        total += rdtsc() - t0;
+        done += k;
+    }
+    return count ? (total / cycles_per_ns) / count : 0.0;
 }
 
 void print_row(const char* op, const char* policy, size_t n, const Stats& s) {
+    if (!g_emit) return;
     std::cout << std::left  << std::setw(10) << op
               << std::setw(42) << policy
               << std::right << std::setw(8)  << n
@@ -84,7 +164,8 @@ void run_for_size(const char* policy_name, size_t n, double cycles_per_ns) {
         uint64_t t1 = rdtsc();
         add_cycles.push_back(t1 - t0);
     }
-    print_row("add", policy_name, n, compute_stats(std::move(add_cycles), cycles_per_ns));
+    Stats add_stats = compute_stats(std::move(add_cycles), cycles_per_ns);
+    print_row("add", policy_name, n, add_stats);
 
     // --- Benchmark: cancel_order across the original n resting orders,
     // visited in shuffled (non-sequential) order to avoid rewarding any
@@ -103,7 +184,26 @@ void run_for_size(const char* policy_name, size_t n, double cycles_per_ns) {
         uint64_t t1 = rdtsc();
         cancel_cycles.push_back(t1 - t0);
     }
-    print_row("cancel", policy_name, n, compute_stats(std::move(cancel_cycles), cycles_per_ns));
+    Stats cancel_stats = compute_stats(std::move(cancel_cycles), cycles_per_ns);
+    print_row("cancel", policy_name, n, cancel_stats);
+
+    // --- Batched pass on an identical fresh book: same ops, timed BATCH at a
+    // time, so the mean per op survives a clock coarser than one operation. ---
+    Book bbook(/*base_price=*/1, /*tick_size=*/1, /*num_levels=*/static_cast<int>(n) + 600);
+    for (size_t i = 1; i <= n; ++i)
+        bbook.add_order(static_cast<OrderId>(i), Side::Buy, static_cast<Price>(i), 10);
+    double add_batch = batched_mean_ns(ADD_SAMPLES, cycles_per_ns, [&](size_t i) {
+        bbook.add_order(static_cast<OrderId>(n + 1 + i), Side::Sell, static_cast<Price>(n + 1 + i), 10);
+    });
+    double cancel_batch = batched_mean_ns(cancel_count, cycles_per_ns, [&](size_t i) {
+        bbook.cancel_order(ids[i]);
+    });
+    if (g_emit)
+        std::cout << std::left << std::setw(10) << "" << std::setw(42) << "  batched mean (per op)"
+                  << std::right << std::setw(8) << n << "   add=" << std::setw(8) << add_batch
+                  << "  cancel=" << std::setw(8) << cancel_batch << " ns\n";
+    csv_row("add", policy_name, n, add_stats, add_batch);
+    csv_row("cancel", policy_name, n, cancel_stats, cancel_batch);
 }
 
 // match() benchmark: independent of lookup policy for the walk itself,
@@ -133,13 +233,36 @@ void run_match_benchmark(const char* policy_name, double cycles_per_ns) {
         uint64_t t1 = rdtsc();
         cycles.push_back(t1 - t0);
     }
-    print_row("match", policy_name, SAMPLES, compute_stats(std::move(cycles), cycles_per_ns));
+    Stats st = compute_stats(std::move(cycles), cycles_per_ns);
+    print_row("match", policy_name, SAMPLES, st);
+    csv_row("match", policy_name, SAMPLES, st, st.mean_ns);
 }
 
-int main() {
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--csv") == 0 && i + 1 < argc) {
+            g_csv.open(argv[++i]);
+            g_csv << "op,policy,book_n,samples,min,median,p99,p999,max,mean,batch_mean\n";
+        }
+    }
+
     std::cout << "Calibrating TSC...\n";
     double cycles_per_ns = calibrate_cycles_per_ns(100);
-    std::cout << "cycles_per_ns = " << cycles_per_ns << "\n\n";
+    std::cout << "cycles_per_ns = " << cycles_per_ns << "\n";
+    const ClockInfo clk = measure_clock(cycles_per_ns);
+    if (clk.quantized)
+        std::cout << "clock resolution = " << clk.floor_ns << " ns per tick (coarse: single-op values are"
+                     " tick counts; compare means and batched means)\n\n";
+    else
+        std::cout << "timer floor = " << clk.floor_ns << " ns (read overhead included in every per-op sample;"
+                     " batched means amortize it)\n\n";
+
+    // Warm-up pass, discarded: the first book built in a process pays for
+    // cold allocator pages and caches, which made the smallest book look slowest.
+    g_emit = false;
+    run_for_size<HashMapLookup>(HashMapLookup::name(), 1000, cycles_per_ns);
+    run_for_size<DirectArrayLookup>(DirectArrayLookup::name(), 1000, cycles_per_ns);
+    g_emit = true;
 
     std::cout << std::left << std::setw(10) << "op"
               << std::setw(42) << "policy"
@@ -158,5 +281,6 @@ int main() {
     run_match_benchmark<DirectArrayLookup>(DirectArrayLookup::name(), cycles_per_ns);
     run_match_benchmark<LinkedListLookup>(LinkedListLookup::name(), cycles_per_ns);
 
+    if (g_csv.is_open()) std::cout << "\nCSV written (see docs/plot_lookup.py)\n";
     return 0;
 }

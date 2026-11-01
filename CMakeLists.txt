@@ -1,0 +1,45 @@
+cmake_minimum_required(VERSION 3.20)
+project(orderbook CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# Sanitizers: -DOB_SANITIZE=address,undefined  or  -DOB_SANITIZE=thread
+set(OB_SANITIZE "" CACHE STRING "Sanitizer list passed to -fsanitize=, or empty")
+
+add_library(ob_warnings INTERFACE)
+target_compile_options(ob_warnings INTERFACE -Wall -Wextra -Wpedantic -Werror)
+if(OB_SANITIZE)
+  add_compile_options(-fsanitize=${OB_SANITIZE} -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=${OB_SANITIZE})
+endif()
+
+find_package(Threads REQUIRED)
+
+# Header-only library: everything in src/ is included as "header.hpp".
+add_library(orderbook INTERFACE)
+target_include_directories(orderbook INTERFACE src)
+
+add_executable(main_demo src/main.cpp)
+target_link_libraries(main_demo PRIVATE orderbook ob_warnings Threads::Threads)
+
+add_executable(benchmark src/benchmark.cpp)
+target_link_libraries(benchmark PRIVATE orderbook ob_warnings)
+
+# ---- tests ----
+include(FetchContent)
+FetchContent_Declare(googletest
+  URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(googletest)
+
+enable_testing()
+add_executable(unit_tests tests/order_book_test.cpp)
+target_link_libraries(unit_tests PRIVATE orderbook ob_warnings GTest::gtest_main)
+include(GoogleTest)
+gtest_discover_tests(unit_tests)
