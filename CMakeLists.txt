@@ -14,7 +14,7 @@ set(OB_SANITIZE "" CACHE STRING "Sanitizer list passed to -fsanitize=, or empty"
 add_library(ob_warnings INTERFACE)
 target_compile_options(ob_warnings INTERFACE -Wall -Wextra -Wpedantic -Werror)
 if(OB_SANITIZE)
-  add_compile_options(-fsanitize=${OB_SANITIZE} -fno-omit-frame-pointer -g)
+  add_compile_options(-fsanitize=${OB_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
   add_link_options(-fsanitize=${OB_SANITIZE})
 endif()
 

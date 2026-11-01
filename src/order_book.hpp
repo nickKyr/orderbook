@@ -40,6 +40,8 @@
 #include <span>
 #include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 
 template <class LookupPolicy, size_t MaxOrders = (1 << 16)>
 class OrderBook {
@@ -53,9 +55,12 @@ public:
         std::span<const Fill> span() const { return {fills.data(), count}; }
     };
 
+    // Throws std::invalid_argument on a bad configuration. Startup only:
+    // exceptions are fine here, never on the hot path. The checks run in
+    // the initializer list, before any vector is allocated.
     OrderBook(Price base_price, Price tick_size, size_t num_levels)
-        : base_price_(base_price), tick_size_(tick_size),
-          bids_(num_levels), asks_(num_levels),
+        : base_price_(base_price), tick_size_(checked_tick_size(tick_size)),
+          bids_(checked_num_levels(num_levels)), asks_(num_levels),
           bid_occ_(num_levels), ask_occ_(num_levels),
           pool_(MaxOrders),
           lookup_(MaxOrders)
@@ -66,6 +71,11 @@ public:
     }
 
     bool add_order(OrderId id, Side side, Price price, Qty qty) {
+        // qty <= 0 used to be accepted: negative level totals, a "best bid"
+        // of size -50, zero-size fills. Side is an enum but can still hold
+        // any uint8_t value (e.g. from a decoded message), so check it too.
+        if (qty <= 0) return false;
+        if (side != Side::Buy && side != Side::Sell) return false;
         int idx = level_index(price);
         if (idx < 0) return false;
         if (lookup_.contains(id)) return false;
@@ -107,6 +117,7 @@ public:
     void match(Side aggressor_side, Price limit_price, Qty qty, MatchResult& out) {
         out.count = 0;
         out.truncated = false;
+        if (qty <= 0) return;
         bool is_buy = (aggressor_side == Side::Buy);
 
         while (qty > 0) {
@@ -191,11 +202,28 @@ private:
     // converts an index back to a price. level_at() returns a reference to the PriceLevel at the given index for the given side.
     // occupancy() returns a reference to the OccupancyBitset for the given side.
     int level_index(Price price) const {
-        Price diff = price - base_price_;
-        if (diff < 0 || diff % tick_size_ != 0) return -1;
-        size_t idx = static_cast<size_t>(diff / tick_size_);
+        // Compare first, then subtract in unsigned: the old signed
+        // `price - base_price_` overflowed (undefined behaviour) for prices
+        // near INT64_MIN/INT64_MAX. With price >= base the unsigned
+        // difference is exact.
+        if (price < base_price_) return -1;
+        const uint64_t diff = static_cast<uint64_t>(price) - static_cast<uint64_t>(base_price_);
+        const uint64_t tick = static_cast<uint64_t>(tick_size_);   // > 0, checked in the constructor
+        if (diff % tick != 0) return -1;
+        const uint64_t idx = diff / tick;
         if (idx >= bids_.size()) return -1;
-        return static_cast<int>(idx);
+        return static_cast<int>(idx);   // num_levels <= INT_MAX, checked in the constructor
+    }
+
+    static Price checked_tick_size(Price tick_size) {
+        if (tick_size <= 0) throw std::invalid_argument("OrderBook: tick_size must be > 0");
+        return tick_size;
+    }
+    static size_t checked_num_levels(size_t n) {
+        // level_index() returns int, so the band must fit in an int.
+        if (n == 0 || n > static_cast<size_t>(std::numeric_limits<int>::max()))
+            throw std::invalid_argument("OrderBook: num_levels must be in [1, INT_MAX]");
+        return n;
     }
     Price index_to_price(size_t idx) const { return base_price_ + static_cast<Price>(idx) * tick_size_; }
     PriceLevel& level_at(Side side, int idx) { return (side == Side::Buy) ? bids_[idx] : asks_[idx]; }

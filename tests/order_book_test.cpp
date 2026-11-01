@@ -3,6 +3,7 @@
 //
 // Tests named KnownBug_* assert current *buggy* behaviour on purpose. The
 // commit that fixes each bug rewrites its test to assert the fix.
+// Fixed so far: DirectArrayLookup overflow (commit 2), input validation (commit 3).
 
 #include "types.hpp"
 #include "lookup_policies.hpp"
@@ -12,9 +13,11 @@
 
 #include <algorithm>
 #include <deque>
+#include <limits>
 #include <map>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -148,11 +151,62 @@ TYPED_TEST(OrderBookTest, KnownBug_MatchDropsFillsBeyond64) {
     EXPECT_FALSE(b.best_ask());   // all 100 consumed, only 64 reported: 36 executions lost
 }
 
-TYPED_TEST(OrderBookTest, KnownBug_ZeroAndNegativeQtyAccepted) {
+// ---- Input validation (fixed in commit 3) ----
+
+TYPED_TEST(OrderBookTest, RejectsBadInput) {
     auto& b = this->book;
-    EXPECT_TRUE(b.add_order(1, Side::Buy, 150, 0));
-    EXPECT_TRUE(b.add_order(2, Side::Buy, 151, -50));
-    EXPECT_EQ(b.best_bid_qty(), -50);   // a best bid with negative size
+    EXPECT_FALSE(b.add_order(1, Side::Buy, 150, 0));                       // zero qty
+    if constexpr (std::is_signed_v<Qty>) {
+        EXPECT_FALSE(b.add_order(2, Side::Buy, 151, -50));                 // negative qty
+    }
+    EXPECT_FALSE(b.add_order(3, static_cast<Side>(7), 152, 10));           // not Buy or Sell
+    EXPECT_FALSE(b.best_bid());
+    EXPECT_FALSE(b.best_ask());
+    EXPECT_EQ(b.qty_at(Side::Buy, 150), 0);
+    EXPECT_EQ(b.qty_at(Side::Buy, 151), 0);
+    // Rejected ids were never registered: they can be used for a valid order.
+    EXPECT_TRUE(b.add_order(1, Side::Buy, 150, 10));
+    EXPECT_TRUE(b.add_order(3, Side::Sell, 152, 10));
+    EXPECT_EQ(b.best_bid_qty(), 10);
+}
+
+TYPED_TEST(OrderBookTest, ExtremePricesAreRejectedWithoutOverflow) {
+    // price - base_price used to be computed in signed int64: INT64_MIN - 100
+    // (or INT64_MAX - (-100)) overflowed, which is undefined behaviour.
+    // Run under -DOB_SANITIZE=address,undefined to see the difference.
+    constexpr Price kMin = std::numeric_limits<Price>::min();
+    constexpr Price kMax64 = std::numeric_limits<Price>::max();
+    auto& b = this->book;                                   // base 100
+    EXPECT_FALSE(b.add_order(1, Side::Buy, kMin, 1));
+    EXPECT_FALSE(b.add_order(2, Side::Sell, kMax64, 1));
+    EXPECT_EQ(b.qty_at(Side::Buy, kMin), 0);
+    OrderBook<TypeParam, kMax> neg(/*base_price=*/-100, /*tick_size=*/1, /*num_levels=*/1000);
+    EXPECT_FALSE(neg.add_order(3, Side::Sell, kMax64, 1));
+    EXPECT_TRUE(neg.add_order(4, Side::Buy, -50, 1));       // negative prices inside the band are fine
+    EXPECT_EQ(neg.best_bid(), -50);
+}
+
+TYPED_TEST(OrderBookTest, MatchIgnoresNonPositiveQty) {
+    auto& b = this->book;
+    ASSERT_TRUE(b.add_order(1, Side::Sell, 200, 10));
+    b.match(Side::Buy, 200, 0, this->mr);
+    EXPECT_EQ(this->mr.count, 0u);
+    if constexpr (std::is_signed_v<Qty>) {   // unsigned Qty: -5 would become ~4.29e9
+        b.match(Side::Buy, 200, -5, this->mr);
+        EXPECT_EQ(this->mr.count, 0u);
+    }
+    EXPECT_EQ(b.qty_at(Side::Sell, 200), 10);
+}
+
+TEST(OrderBookConfig, ConstructorRejectsBadConfiguration) {
+    // Checked before anything is allocated, so a huge num_levels throws
+    // instead of trying to allocate it.
+    using B = OrderBook<HashMapLookup, 64>;
+    EXPECT_THROW(B(0, /*tick_size=*/0, 100), std::invalid_argument);
+    EXPECT_THROW(B(0, /*tick_size=*/-5, 100), std::invalid_argument);
+    EXPECT_THROW(B(0, 1, /*num_levels=*/0), std::invalid_argument);
+    EXPECT_THROW(B(0, 1, static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1), std::invalid_argument);
+    EXPECT_NO_THROW(B(0, 1, 100));
 }
 
 // ---- DirectArrayLookup: bounded, never resizes (fixed in commit 2) ----
