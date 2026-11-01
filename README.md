@@ -305,7 +305,7 @@ circumstance. `HashMapLookup` remains the right *default* absent a
 guarantee that IDs are sequential; `DirectArrayLookup` is the better
 choice when that guarantee holds.
 
-## Known limitations (worth naming rather than hiding)
+## Known limitations
 
 - Price levels are bounded to a fixed band around `base_price`; a
   production book would widen the window dynamically or use a spillover
