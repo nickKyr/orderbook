@@ -1,0 +1,104 @@
+# -----------------------------
+# macOS
+# -----------------------------
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Icon must end with two \r
+Icon?
+._*
+
+# Thumbnails
+Thumbs.db
+ehthumbs.db
+
+# Files that might appear on macOS
+.Spotlight-V100
+.Trashes
+*.swp
+*.swo
+
+# -----------------------------
+# CMake / Build
+# -----------------------------
+# Build directories
+/build/
+/CMakeFiles/
+/CMakeCache.txt
+/CMakeScripts/
+/Makefile
+/CTestTestfile.cmake
+/*.cmake
+/*.cbp
+/*.user
+/*.ninja
+/*.log
+
+# Generated executables
+*.exe
+*.out
+*.app
+*.o
+*.obj
+*.so
+*.dylib
+*.dll
+main_demo
+benchmark
+
+# -----------------------------
+# IDEs
+# -----------------------------
+# VSCode
+.vscode/
+
+# CLion
+.idea/
+*.iml
+
+# Xcode
+*.xcworkspace
+*.xcuserdata
+*.xcuserstate
+*.xcodeproj/project.xcworkspace
+*.xcodeproj/xcuserdata/
+DerivedData/
+
+# -----------------------------
+# OpenCV / other temp files
+# -----------------------------
+*.log
+*.tmp
+*.temp
+*.bmp
+
+# -----------------------------
+# Shader / asset cache
+# -----------------------------
+*.spv
+*.bin
+*.cache
+
+# -----------------------------
+# Ignore backups
+# -----------------------------
+*~
+*.bak
+
+
+# -----------------------------
+# Local env file
+# -----------------------------
+.env
+
+# -----------------------------
+# CMake / Build
+# -----------------------------
+# Build directories
+/Testing/
+/Temporary/
+
+# Generated files
+CTestCostData.txt
+LastTest.log

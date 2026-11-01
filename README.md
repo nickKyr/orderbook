@@ -35,22 +35,44 @@ docs/
 
 ## Building
 
-Requires a C++20 compiler (uses `std::span`, `std::optional`,
-`std::hardware_destructive_interference_size`-adjacent constants, structured
-bindings). Tested with GCC 13.
+Requires a C++20 compiler (GCC 12+ / Clang 16+) and CMake 3.20+. GoogleTest
+is downloaded by CMake on first configure.
 
 ```bash
-g++ -std=c++20 -O2 -Wall -Wextra -Iinclude src/main.cpp      -o main_demo -lpthread
-g++ -std=c++20 -O2 -Wall -Wextra -Iinclude src/benchmark.cpp -o benchmark
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/unit_tests      # characterization + randomized differential tests
+./build/main_demo
+./build/benchmark
 ```
 
-`-lpthread` is only needed for `main_demo` (it uses `std::thread` and
-`pthread_setaffinity_np` for core pinning); the benchmark is single-threaded.
+Sanitizer builds:
+
+```bash
+cmake -S . -B build-asan -DOB_SANITIZE=address,undefined -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-asan -j && ./build-asan/unit_tests
+cmake -S . -B build-tsan -DOB_SANITIZE=thread -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-tsan -j && ./build-tsan/main_demo
+```
 
 Thread pinning (`thread_utils.hpp`) is Linux-only via
 `pthread_setaffinity_np`; it silently no-ops (returns `false`) on other
-platforms, so both targets still build and run — you just won't get real
-core isolation off Linux.
+platforms, so all targets still build and run.
+
+## Exporting and plotting benchmark results
+
+```bash
+./build/benchmark --csv docs/lookup.csv
+python3 docs/plot_lookup.py docs/lookup.csv docs/          # needs matplotlib
+python3 docs/plot_lookup.py --from-log old_output.txt docs/  # plot a saved text run
+```
+
+The CSV has one row per (op, policy, book size): `samples, min, median,
+p99, p999, max, mean, batch_mean` (ns). `batch_mean` times 50 operations at
+once, so it stays accurate when a single operation is shorter than the clock
+can resolve. On Apple Silicon the clock ticks every 41.67 ns, so single-op
+medians there are tick counts. The plot script detects the tick and shades
+the region below it.
 
 ## Running
 
