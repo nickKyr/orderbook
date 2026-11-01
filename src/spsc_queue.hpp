@@ -19,12 +19,12 @@
 inline constexpr size_t kCacheLine = 64;
 
 template <class T, size_t N>
-class SpscQueue {
+class SpscQueue { // FIFO
     static_assert((N & (N - 1)) == 0, "N must be a power of two");
 
     std::array<T, N> buf_;
-    alignas(kCacheLine) std::atomic<size_t> head_{0};   // consumer-owned
-    alignas(kCacheLine) std::atomic<size_t> tail_{0};   // producer-owned
+    alignas(kCacheLine) std::atomic<size_t> head_{0};   // consumer-owned; index of the consumer
+    alignas(kCacheLine) std::atomic<size_t> tail_{0};   // producer-owned; index of the producer
 
 public:
     bool push(const T& v) {
