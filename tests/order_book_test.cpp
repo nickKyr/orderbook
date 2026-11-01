@@ -155,8 +155,43 @@ TYPED_TEST(OrderBookTest, KnownBug_ZeroAndNegativeQtyAccepted) {
     EXPECT_EQ(b.best_bid_qty(), -50);   // a best bid with negative size
 }
 
-// KnownBug (not executed -- it corrupts the heap): DirectArrayLookup with an
-// order id below its base (e.g. id 0) writes out of bounds. Commit 2 adds the test.
+// ---- DirectArrayLookup: bounded, never resizes (fixed in commit 2) ----
+
+TEST(DirectArrayLookup, IdZeroAndHugeIdsAreSafe) {
+    // Before: id 0 (< base 1) -> index SIZE_MAX -> resize(0) -> out-of-bounds write,
+    // and a huge id resized the table to (id + 1) entries inside add_order.
+    OrderBook<DirectArrayLookup, 64> b(0, 1, 100);
+    EXPECT_TRUE(b.add_order(0, Side::Buy, 10, 1));
+    EXPECT_TRUE(b.add_order(1'000'000'000'001ull, Side::Buy, 11, 1));
+    EXPECT_EQ(b.best_bid(), 11);
+    EXPECT_TRUE(b.cancel_order(0));
+    EXPECT_TRUE(b.cancel_order(1'000'000'000'001ull));
+    EXPECT_FALSE(b.best_bid());
+}
+
+TEST(DirectArrayLookup, RejectsLiveIdCollisionInsteadOfOverwriting) {
+    DirectArrayLookup d(8);                       // 64 entries
+    ASSERT_EQ(d.table_size(), 64u);
+    ASSERT_TRUE(d.insert(5, 1));
+    EXPECT_FALSE(d.insert(5 + 64, 2));            // same entry, still live
+    EXPECT_EQ(d.find(5), 1u);
+    EXPECT_FALSE(d.find(5 + 64).has_value());
+    d.erase(5 + 64);                              // erasing a non-resident id is a no-op
+    EXPECT_EQ(d.find(5), 1u);
+    d.erase(5);
+    EXPECT_TRUE(d.insert(5 + 64, 2));             // entry free again
+}
+
+TEST(DirectArrayLookup, RejectedAddLeavesBookUnchanged) {
+    OrderBook<DirectArrayLookup, 8> b(0, 1, 100);   // table: 64 entries
+    ASSERT_TRUE(b.add_order(3, Side::Buy, 10, 5));
+    EXPECT_FALSE(b.add_order(3 + 64, Side::Sell, 20, 7));
+    EXPECT_FALSE(b.best_ask());
+    EXPECT_EQ(b.qty_at(Side::Sell, 20), 0);
+    // The rejected add must not have leaked a pool slot: all 8 still usable.
+    ASSERT_TRUE(b.cancel_order(3));
+    for (OrderId id = 1; id <= 8; ++id) EXPECT_TRUE(b.add_order(id, Side::Buy, 10, 1));
+}
 
 // ---------------------------------------------------------------------------
 // Randomized differential test against a simple, obviously-correct reference
@@ -236,7 +271,15 @@ void run_differential(uint64_t seed, int ops) {
             const Price p = s == Side::Buy ? mid - 1 - off : mid + off;
             const Qty q = 1 + static_cast<Qty>(rng() % 20);
             const OrderId id = next_id++;
-            ASSERT_TRUE(book.add_order(id, s, p, q));
+            if (!book.add_order(id, s, p, q)) {
+                // Only legitimate reject: DirectArrayLookup's entry for this id is
+                // still held by an older resting order (live-id span >= table size).
+                ASSERT_TRUE((std::is_same_v<P, DirectArrayLookup>)) << "op " << i;
+                const std::size_t mask = DirectArrayLookup::table_size_for(kMax) - 1;
+                ASSERT_TRUE(std::any_of(live.begin(), live.end(),
+                                        [&](OrderId l) { return (l & mask) == (id & mask); }));
+                continue;
+            }
             ref.add(id, s, p, q);
             live.push_back(id);
         } else if (r < 90) {

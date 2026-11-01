@@ -72,6 +72,10 @@ public:
 
         uint32_t slot = alloc_node();
         if (slot == UINT32_MAX) return false;
+        // Register the id BEFORE linking the node into its level: a lookup
+        // policy may refuse it (DirectArrayLookup: entry still held by an
+        // older live order), and then nothing must have changed.
+        if (!lookup_.insert(id, slot)) { free_node(slot); return false; }
 
         pool_[slot].order = Order{id, price, qty, side};
 
@@ -79,8 +83,6 @@ public:
         bool was_empty = level.empty();
         append_to_level(level, slot);
         if (was_empty) occupancy(side).set(static_cast<size_t>(idx));
-
-        lookup_.insert(id, slot);
         return true;
     }
 
