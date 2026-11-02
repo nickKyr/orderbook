@@ -40,6 +40,8 @@
 #include <span>
 #include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 
 template <class LookupPolicy, size_t MaxOrders = (1 << 16)>
 class OrderBook {
@@ -53,9 +55,12 @@ public:
         std::span<const Fill> span() const { return {fills.data(), count}; }
     };
 
+    // Throws std::invalid_argument on a bad configuration. Startup only:
+    // exceptions are fine here, never on the hot path. The checks run in
+    // the initializer list, before any vector is allocated.
     OrderBook(Price base_price, Price tick_size, size_t num_levels)
-        : base_price_(base_price), tick_size_(tick_size),
-          bids_(num_levels), asks_(num_levels),
+        : base_price_(base_price), tick_size_(checked_tick_size(tick_size)),
+          bids_(checked_num_levels(num_levels)), asks_(num_levels),
           bid_occ_(num_levels), ask_occ_(num_levels),
           pool_(MaxOrders),
           lookup_(MaxOrders)
@@ -66,12 +71,21 @@ public:
     }
 
     bool add_order(OrderId id, Side side, Price price, Qty qty) {
+        // qty <= 0 used to be accepted: negative level totals, a "best bid"
+        // of size -50, zero-size fills. Side is an enum but can still hold
+        // any uint8_t value (e.g. from a decoded message), so check it too.
+        if (qty <= 0) return false;
+        if (side != Side::Buy && side != Side::Sell) return false;
         int idx = level_index(price);
         if (idx < 0) return false;
         if (lookup_.contains(id)) return false;
 
         uint32_t slot = alloc_node();
         if (slot == UINT32_MAX) return false;
+        // Register the id BEFORE linking the node into its level: a lookup
+        // policy may refuse it (DirectArrayLookup: entry still held by an
+        // older live order), and then nothing must have changed.
+        if (!lookup_.insert(id, slot)) { free_node(slot); return false; }
 
         pool_[slot].order = Order{id, price, qty, side};
 
@@ -79,8 +93,6 @@ public:
         bool was_empty = level.empty();
         append_to_level(level, slot);
         if (was_empty) occupancy(side).set(static_cast<size_t>(idx));
-
-        lookup_.insert(id, slot);
         return true;
     }
 
@@ -100,11 +112,18 @@ public:
         return true;
     }
 
-    // Zero-allocation match: fills go into the caller-provided MatchResult,
-    // capped at MAX_FILLS -- no heap traffic on the hot path.
-    void match(Side aggressor_side, Price limit_price, Qty qty, MatchResult& out) {
+    // Zero-allocation match against the opposite side, up to limit_price.
+    // Fills go into the caller-provided MatchResult (no heap traffic).
+    //
+    // Returns the quantity NOT traded. If out.truncated is set, matching
+    // stopped because the fill buffer was full -- BEFORE touching the next
+    // resting order -- so nothing is lost: drain out.fills and call again
+    // with the returned quantity. (Before this fix, match() kept trading
+    // after MAX_FILLS and silently dropped the extra fills.)
+    Qty match(Side aggressor_side, Price limit_price, Qty qty, MatchResult& out) {
         out.count = 0;
         out.truncated = false;
+        if (qty <= 0) return 0;
         bool is_buy = (aggressor_side == Side::Buy);
 
         while (qty > 0) {
@@ -119,12 +138,15 @@ public:
 
             uint32_t slot = level.head;
             while (slot != UINT32_MAX && qty > 0) {
+                if (out.count == MAX_FILLS) {   // buffer full: stop before trading more
+                    out.truncated = true;
+                    return qty;
+                }
                 uint32_t next_slot = pool_[slot].next;
                 Order& resting = pool_[slot].order;
 
                 Qty traded = std::min(qty, resting.qty);
-                if (out.count < MAX_FILLS) out.fills[out.count++] = {resting.id, traded, level_price};
-                else out.truncated = true;
+                out.fills[out.count++] = {resting.id, traded, level_price};
 
                 resting.qty     -= traded;
                 level.total_qty -= traded;
@@ -139,6 +161,7 @@ public:
             }
             if (level.empty()) occupancy(is_buy ? Side::Sell : Side::Buy).clear(idx);
         }
+        return qty;
     }
 
     std::optional<Price> best_bid() const {
@@ -149,13 +172,13 @@ public:
         auto idx = ask_occ_.find_first();
         return idx ? std::optional{index_to_price(*idx)} : std::nullopt;
     }
-    Qty qty_at(Side side, Price price) const {
+    QtyTotal qty_at(Side side, Price price) const {
         int idx = level_index(price);
         if (idx < 0) return 0;
         return (side == Side::Buy) ? bids_[idx].total_qty : asks_[idx].total_qty;
     }
-    Qty best_bid_qty() const { auto i = bid_occ_.find_last(); return i ? bids_[*i].total_qty : 0; }
-    Qty best_ask_qty() const { auto i = ask_occ_.find_first(); return i ? asks_[*i].total_qty : 0; }
+    QtyTotal best_bid_qty() const { auto i = bid_occ_.find_last(); return i ? bids_[*i].total_qty : 0; }
+    QtyTotal best_ask_qty() const { auto i = ask_occ_.find_first(); return i ? asks_[*i].total_qty : 0; }
 
     static constexpr const char* lookup_name() { return LookupPolicy::name(); }
 
@@ -166,7 +189,7 @@ private:
         uint32_t next = UINT32_MAX; // index into pool_ for the next order in this level
     };
     struct PriceLevel {
-        Qty      total_qty = 0;
+        QtyTotal total_qty = 0;   // wider than Qty: sum of every order at this level
         uint32_t head = UINT32_MAX; // index  into pool_ of the first (oldest) order at this price level
         uint32_t tail = UINT32_MAX; // index  into pool_ of the last (newest) order at this price level
         bool     empty() const { return head == UINT32_MAX; }
@@ -189,11 +212,28 @@ private:
     // converts an index back to a price. level_at() returns a reference to the PriceLevel at the given index for the given side.
     // occupancy() returns a reference to the OccupancyBitset for the given side.
     int level_index(Price price) const {
-        Price diff = price - base_price_;
-        if (diff < 0 || diff % tick_size_ != 0) return -1;
-        size_t idx = static_cast<size_t>(diff / tick_size_);
+        // Compare first, then subtract in unsigned: the old signed
+        // `price - base_price_` overflowed (undefined behaviour) for prices
+        // near INT64_MIN/INT64_MAX. With price >= base the unsigned
+        // difference is exact.
+        if (price < base_price_) return -1;
+        const uint64_t diff = static_cast<uint64_t>(price) - static_cast<uint64_t>(base_price_);
+        const uint64_t tick = static_cast<uint64_t>(tick_size_);   // > 0, checked in the constructor
+        if (diff % tick != 0) return -1;
+        const uint64_t idx = diff / tick;
         if (idx >= bids_.size()) return -1;
-        return static_cast<int>(idx);
+        return static_cast<int>(idx);   // num_levels <= INT_MAX, checked in the constructor
+    }
+
+    static Price checked_tick_size(Price tick_size) {
+        if (tick_size <= 0) throw std::invalid_argument("OrderBook: tick_size must be > 0");
+        return tick_size;
+    }
+    static size_t checked_num_levels(size_t n) {
+        // level_index() returns int, so the band must fit in an int.
+        if (n == 0 || n > static_cast<size_t>(std::numeric_limits<int>::max()))
+            throw std::invalid_argument("OrderBook: num_levels must be in [1, INT_MAX]");
+        return n;
     }
     Price index_to_price(size_t idx) const { return base_price_ + static_cast<Price>(idx) * tick_size_; }
     PriceLevel& level_at(Side side, int idx) { return (side == Side::Buy) ? bids_[idx] : asks_[idx]; }

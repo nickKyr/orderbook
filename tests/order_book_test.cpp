@@ -3,18 +3,23 @@
 //
 // Tests named KnownBug_* assert current *buggy* behaviour on purpose. The
 // commit that fixes each bug rewrites its test to assert the fix.
+// Fixed so far: DirectArrayLookup overflow (commit 2), input validation (commit 3),
+// level totals (3b), dropped fills in match() (commit 4), stale snapshot (commit 5).
 
 #include "types.hpp"
 #include "lookup_policies.hpp"
 #include "order_book.hpp"
+#include "top_of_book.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <deque>
+#include <limits>
 #include <map>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -139,30 +144,209 @@ TYPED_TEST(OrderBookTest, PoolExhaustionIsAnError) {
 
 // ---- Known bugs: these assert TODAY's wrong behaviour. Fixed in later commits. ----
 
-TYPED_TEST(OrderBookTest, KnownBug_MatchDropsFillsBeyond64) {
+TYPED_TEST(OrderBookTest, MatchStopsWhenFillBufferIsFullAndResumes) {
+    // Before commit 4: after 64 fills match() kept trading and dropped the
+    // extra fills -- 100 resting orders consumed, only 64 reported.
+    using Book = typename TestFixture::Book;
     auto& b = this->book;
-    for (OrderId id = 1; id <= 100; ++id) ASSERT_TRUE(b.add_order(id, Side::Sell, 200, 1));
-    b.match(Side::Buy, 200, 100, this->mr);
+    constexpr std::size_t n = Book::MAX_FILLS + 36;   // 100 orders of 1 lot
+    for (OrderId id = 1; id <= n; ++id) ASSERT_TRUE(b.add_order(id, Side::Sell, 200, 1));
+
+    Qty rem = b.match(Side::Buy, 200, static_cast<Qty>(n), this->mr);
     EXPECT_TRUE(this->mr.truncated);
-    EXPECT_EQ(this->mr.count, 64u);
-    EXPECT_FALSE(b.best_ask());   // all 100 consumed, only 64 reported: 36 executions lost
+    EXPECT_EQ(this->mr.count, Book::MAX_FILLS);
+    EXPECT_EQ(rem, 36u);                                  // not traded, and not lost
+    EXPECT_EQ(b.qty_at(Side::Sell, 200), 36u);            // the book agrees
+    EXPECT_EQ(this->mr.fills[0].resting_id, 1u);
+    EXPECT_EQ(this->mr.fills[Book::MAX_FILLS - 1].resting_id, Book::MAX_FILLS);
+
+    rem = b.match(Side::Buy, 200, rem, this->mr);         // caller resumes
+    EXPECT_FALSE(this->mr.truncated);
+    EXPECT_EQ(this->mr.count, 36u);
+    EXPECT_EQ(this->mr.fills[0].resting_id, Book::MAX_FILLS + 1);   // continues in time priority
+    EXPECT_EQ(rem, 0u);
+    EXPECT_FALSE(b.best_ask());
 }
 
-TYPED_TEST(OrderBookTest, KnownBug_ZeroAndNegativeQtyAccepted) {
+TYPED_TEST(OrderBookTest, MatchReturnsUntradedQty) {
     auto& b = this->book;
-    EXPECT_TRUE(b.add_order(1, Side::Buy, 150, 0));
-    EXPECT_TRUE(b.add_order(2, Side::Buy, 151, -50));
-    EXPECT_EQ(b.best_bid_qty(), -50);   // a best bid with negative size
+    ASSERT_TRUE(b.add_order(1, Side::Sell, 200, 10));
+    ASSERT_TRUE(b.add_order(2, Side::Sell, 205, 10));
+    EXPECT_EQ(b.match(Side::Buy, 201, 25, this->mr), 15u);   // limit 201: only the 200 level crosses
+    EXPECT_FALSE(this->mr.truncated);
+    EXPECT_EQ(b.match(Side::Buy, 300, 4, this->mr), 0u);     // fully filled
+    EXPECT_EQ(b.match(Side::Buy, 300, 0, this->mr), 0u);     // nothing to do
+    EXPECT_EQ(b.qty_at(Side::Sell, 205), 6u);
 }
 
-// KnownBug (not executed -- it corrupts the heap): DirectArrayLookup with an
-// order id below its base (e.g. id 0) writes out of bounds. Commit 2 adds the test.
+TYPED_TEST(OrderBookTest, ExactlyMaxFillsIsNotTruncated) {
+    // Filling exactly MAX_FILLS orders with nothing left over is a complete match.
+    using Book = typename TestFixture::Book;
+    auto& b = this->book;
+    for (OrderId id = 1; id <= Book::MAX_FILLS; ++id) ASSERT_TRUE(b.add_order(id, Side::Buy, 150, 1));
+    ASSERT_TRUE(b.add_order(1000, Side::Buy, 140, 1));   // a worse level the limit excludes
+    EXPECT_EQ(b.match(Side::Sell, 150, static_cast<Qty>(Book::MAX_FILLS), this->mr), 0u);
+    EXPECT_FALSE(this->mr.truncated);
+    EXPECT_EQ(this->mr.count, Book::MAX_FILLS);
+    EXPECT_EQ(b.best_bid(), 140);
+}
+
+// ---- Input validation (fixed in commit 3) ----
+
+TYPED_TEST(OrderBookTest, RejectsBadInput) {
+    auto& b = this->book;
+    EXPECT_FALSE(b.add_order(1, Side::Buy, 150, 0));                       // zero qty
+    if constexpr (std::is_signed_v<Qty>) {
+        EXPECT_FALSE(b.add_order(2, Side::Buy, 151, -50));                 // negative qty
+    }
+    EXPECT_FALSE(b.add_order(3, static_cast<Side>(7), 152, 10));           // not Buy or Sell
+    EXPECT_FALSE(b.best_bid());
+    EXPECT_FALSE(b.best_ask());
+    EXPECT_EQ(b.qty_at(Side::Buy, 150), 0);
+    EXPECT_EQ(b.qty_at(Side::Buy, 151), 0);
+    // Rejected ids were never registered: they can be used for a valid order.
+    EXPECT_TRUE(b.add_order(1, Side::Buy, 150, 10));
+    EXPECT_TRUE(b.add_order(3, Side::Sell, 152, 10));
+    EXPECT_EQ(b.best_bid_qty(), 10);
+}
+
+TYPED_TEST(OrderBookTest, ExtremePricesAreRejectedWithoutOverflow) {
+    // price - base_price used to be computed in signed int64: INT64_MIN - 100
+    // (or INT64_MAX - (-100)) overflowed, which is undefined behaviour.
+    // Run under -DOB_SANITIZE=address,undefined to see the difference.
+    constexpr Price kMin = std::numeric_limits<Price>::min();
+    constexpr Price kMax64 = std::numeric_limits<Price>::max();
+    auto& b = this->book;                                   // base 100
+    EXPECT_FALSE(b.add_order(1, Side::Buy, kMin, 1));
+    EXPECT_FALSE(b.add_order(2, Side::Sell, kMax64, 1));
+    EXPECT_EQ(b.qty_at(Side::Buy, kMin), 0);
+    OrderBook<TypeParam, kMax> neg(/*base_price=*/-100, /*tick_size=*/1, /*num_levels=*/1000);
+    EXPECT_FALSE(neg.add_order(3, Side::Sell, kMax64, 1));
+    EXPECT_TRUE(neg.add_order(4, Side::Buy, -50, 1));       // negative prices inside the band are fine
+    EXPECT_EQ(neg.best_bid(), -50);
+}
+
+TYPED_TEST(OrderBookTest, MatchIgnoresNonPositiveQty) {
+    auto& b = this->book;
+    ASSERT_TRUE(b.add_order(1, Side::Sell, 200, 10));
+    b.match(Side::Buy, 200, 0, this->mr);
+    EXPECT_EQ(this->mr.count, 0u);
+    if constexpr (std::is_signed_v<Qty>) {   // unsigned Qty: -5 would become ~4.29e9
+        b.match(Side::Buy, 200, -5, this->mr);
+        EXPECT_EQ(this->mr.count, 0u);
+    }
+    EXPECT_EQ(b.qty_at(Side::Sell, 200), 10);
+}
+
+TYPED_TEST(OrderBookTest, LevelTotalDoesNotWrap) {
+    // With Qty = uint32_t the level total used to be a Qty too: two orders of
+    // 3e9 at one price showed a total of 1,705,032,704. Totals are QtyTotal now.
+    auto& b = this->book;
+    constexpr Qty big = std::numeric_limits<Qty>::max() / 2 + 1;   // 2^31 for uint32_t
+    for (OrderId id = 1; id <= 3; ++id) ASSERT_TRUE(b.add_order(id, Side::Buy, 150, big));
+    EXPECT_EQ(b.qty_at(Side::Buy, 150), QtyTotal{big} * 3);
+    EXPECT_EQ(b.best_bid_qty(), QtyTotal{big} * 3);
+    ASSERT_TRUE(b.cancel_order(2));
+    EXPECT_EQ(b.qty_at(Side::Buy, 150), QtyTotal{big} * 2);
+    b.match(Side::Sell, 150, big, this->mr);                       // fills order 1 exactly
+    ASSERT_EQ(this->mr.count, 1u);
+    EXPECT_EQ(this->mr.fills[0].resting_id, 1u);
+    EXPECT_EQ(b.best_bid_qty(), QtyTotal{big});
+}
+
+// ---- Top-of-book snapshot (fixed in commit 5) ----
+
+TYPED_TEST(OrderBookTest, SnapshotOfEmptyBookHasNoSides) {
+    const TopOfBook t = make_top_of_book(this->book);
+    EXPECT_FALSE(t.has_bid);
+    EXPECT_FALSE(t.has_ask);
+    EXPECT_EQ(t.bid_price, 0);
+    EXPECT_EQ(t.ask_qty, 0u);
+}
+
+TYPED_TEST(OrderBookTest, SnapshotClearsASideThatEmptied) {
+    // Before commit 5 the demo only overwrote a price while that side was
+    // non-empty: after the last bid left, readers saw the old price with qty 0.
+    auto& b = this->book;
+    ASSERT_TRUE(b.add_order(1, Side::Buy, 150, 10));
+    ASSERT_TRUE(b.add_order(2, Side::Sell, 160, 7));
+    TopOfBook t = make_top_of_book(b);
+    EXPECT_TRUE(t.has_bid);
+    EXPECT_EQ(t.bid_price, 150);
+    EXPECT_EQ(t.bid_qty, 10u);
+    EXPECT_TRUE(t.has_ask);
+    EXPECT_EQ(t.ask_price, 160);
+    EXPECT_EQ(t.ask_qty, 7u);
+
+    ASSERT_TRUE(b.cancel_order(1));                    // bid side now empty
+    t = make_top_of_book(b);
+    EXPECT_FALSE(t.has_bid);
+    EXPECT_EQ(t.bid_price, 0);                         // not the stale 150
+    EXPECT_EQ(t.bid_qty, 0u);
+    EXPECT_TRUE(t.has_ask);
+    EXPECT_EQ(t.ask_price, 160);
+
+    b.match(Side::Buy, 160, 7, this->mr);              // ask side emptied by a trade
+    t = make_top_of_book(b);
+    EXPECT_FALSE(t.has_ask);
+    EXPECT_EQ(t.ask_price, 0);
+}
+
+TEST(OrderBookConfig, ConstructorRejectsBadConfiguration) {
+    // Checked before anything is allocated, so a huge num_levels throws
+    // instead of trying to allocate it.
+    using B = OrderBook<HashMapLookup, 64>;
+    EXPECT_THROW(B(0, /*tick_size=*/0, 100), std::invalid_argument);
+    EXPECT_THROW(B(0, /*tick_size=*/-5, 100), std::invalid_argument);
+    EXPECT_THROW(B(0, 1, /*num_levels=*/0), std::invalid_argument);
+    EXPECT_THROW(B(0, 1, static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1), std::invalid_argument);
+    EXPECT_NO_THROW(B(0, 1, 100));
+}
+
+// ---- DirectArrayLookup: bounded, never resizes (fixed in commit 2) ----
+
+TEST(DirectArrayLookup, IdZeroAndHugeIdsAreSafe) {
+    // Before: id 0 (< base 1) -> index SIZE_MAX -> resize(0) -> out-of-bounds write,
+    // and a huge id resized the table to (id + 1) entries inside add_order.
+    OrderBook<DirectArrayLookup, 64> b(0, 1, 100);
+    EXPECT_TRUE(b.add_order(0, Side::Buy, 10, 1));
+    EXPECT_TRUE(b.add_order(1'000'000'000'001ull, Side::Buy, 11, 1));
+    EXPECT_EQ(b.best_bid(), 11);
+    EXPECT_TRUE(b.cancel_order(0));
+    EXPECT_TRUE(b.cancel_order(1'000'000'000'001ull));
+    EXPECT_FALSE(b.best_bid());
+}
+
+TEST(DirectArrayLookup, RejectsLiveIdCollisionInsteadOfOverwriting) {
+    DirectArrayLookup d(8);                       // 64 entries
+    ASSERT_EQ(d.table_size(), 64u);
+    ASSERT_TRUE(d.insert(5, 1));
+    EXPECT_FALSE(d.insert(5 + 64, 2));            // same entry, still live
+    EXPECT_EQ(d.find(5), 1u);
+    EXPECT_FALSE(d.find(5 + 64).has_value());
+    d.erase(5 + 64);                              // erasing a non-resident id is a no-op
+    EXPECT_EQ(d.find(5), 1u);
+    d.erase(5);
+    EXPECT_TRUE(d.insert(5 + 64, 2));             // entry free again
+}
+
+TEST(DirectArrayLookup, RejectedAddLeavesBookUnchanged) {
+    OrderBook<DirectArrayLookup, 8> b(0, 1, 100);   // table: 64 entries
+    ASSERT_TRUE(b.add_order(3, Side::Buy, 10, 5));
+    EXPECT_FALSE(b.add_order(3 + 64, Side::Sell, 20, 7));
+    EXPECT_FALSE(b.best_ask());
+    EXPECT_EQ(b.qty_at(Side::Sell, 20), 0);
+    // The rejected add must not have leaked a pool slot: all 8 still usable.
+    ASSERT_TRUE(b.cancel_order(3));
+    for (OrderId id = 1; id <= 8; ++id) EXPECT_TRUE(b.add_order(id, Side::Buy, 10, 1));
+}
 
 // ---------------------------------------------------------------------------
 // Randomized differential test against a simple, obviously-correct reference
 // (std::map of price -> std::deque of orders). This is the safety net for
 // every later commit: any change in matching, priority or totals fails it.
-// Aggressive qty is capped at 60 so the 64-fill truncation bug never triggers.
+// One aggressive order in four sweeps up to 3000 lots, so many need more than
+// MAX_FILLS fills and exercise match()'s stop-and-resume path.
 // ---------------------------------------------------------------------------
 struct RefBook {
     struct O { OrderId id; Qty qty; };
@@ -185,7 +369,7 @@ struct RefBook {
         where.erase(it);
         return true;
     }
-    void match(Side s, Price limit, Qty q, std::vector<F>& fills) {
+    Qty match(Side s, Price limit, Qty q, std::vector<F>& fills) {
         auto& m = s == Side::Buy ? asks : bids;
         while (q > 0 && !m.empty()) {
             auto lvl = s == Side::Buy ? m.begin() : std::prev(m.end());
@@ -200,13 +384,14 @@ struct RefBook {
             }
             if (dq.empty()) m.erase(lvl);
         }
+        return q;
     }
     std::optional<Price> best_bid() const { return bids.empty() ? std::nullopt : std::optional{bids.rbegin()->first}; }
     std::optional<Price> best_ask() const { return asks.empty() ? std::nullopt : std::optional{asks.begin()->first}; }
-    Qty total(Side s, Price p) const {
+    QtyTotal total(Side s, Price p) const {
         auto& m = s == Side::Buy ? bids : asks;
         auto it = m.find(p);
-        Qty t = 0;
+        QtyTotal t = 0;
         if (it != m.end()) for (auto& o : it->second) t += o.qty;
         return t;
     }
@@ -234,11 +419,25 @@ void run_differential(uint64_t seed, int ops) {
                                         kBase + static_cast<Price>(kLevels) - 100);
             const Price off = static_cast<Price>(rng() % 60);
             const Price p = s == Side::Buy ? mid - 1 - off : mid + off;
-            const Qty q = 1 + static_cast<Qty>(rng() % 20);
-            const OrderId id = next_id++;
-            ASSERT_TRUE(book.add_order(id, s, p, q));
-            ref.add(id, s, p, q);
-            live.push_back(id);
+            // Occasionally a burst of 80 one-lot orders at one price (a stack
+            // building up at a level), so later sweeps need more than
+            // MAX_FILLS fills and exercise match()'s stop-and-resume path.
+            const int burst = (rng() % 100 == 0) ? 80 : 1;
+            for (int k = 0; k < burst && live.size() < kMax - 1; ++k) {
+                const Qty q = burst > 1 ? 1 : 1 + static_cast<Qty>(rng() % 20);
+                const OrderId id = next_id++;
+                if (!book.add_order(id, s, p, q)) {
+                    // Only legitimate reject: DirectArrayLookup's entry for this id is
+                    // still held by an older resting order (live-id span >= table size).
+                    ASSERT_TRUE((std::is_same_v<P, DirectArrayLookup>)) << "op " << i;
+                    const std::size_t mask = DirectArrayLookup::table_size_for(kMax) - 1;
+                    ASSERT_TRUE(std::any_of(live.begin(), live.end(),
+                                            [&](OrderId l) { return (l & mask) == (id & mask); }));
+                    continue;
+                }
+                ref.add(id, s, p, q);
+                live.push_back(id);
+            }
         } else if (r < 90) {
             const std::size_t k = rng() % live.size();
             const OrderId id = (rng() % 20 == 0) ? next_id + 1000 : live[k];   // sometimes an unknown id
@@ -247,16 +446,25 @@ void run_differential(uint64_t seed, int ops) {
         } else {
             const Side s = (rng() & 1) ? Side::Buy : Side::Sell;
             const Price lim = s == Side::Buy ? mid + static_cast<Price>(rng() % 30) : mid - static_cast<Price>(rng() % 30);
-            const Qty q = 1 + static_cast<Qty>(rng() % 60);   // <= 60 fills: below the 64-fill cap
+            // One aggressive order in four is a large sweep (up to 3000 lots,
+            // i.e. often more than MAX_FILLS fills), so the stop-and-resume
+            // path of match() is exercised thousands of times per run.
+            const Qty q = 1 + static_cast<Qty>(rng() % (rng() % 4 == 0 ? 3000 : 400));
             std::vector<RefBook::F> want;
-            ref.match(s, lim, q, want);
-            book.match(s, lim, q, mr);
-            ASSERT_FALSE(mr.truncated);
-            ASSERT_EQ(mr.count, want.size());
+            const Qty want_rem = ref.match(s, lim, q, want);
+            std::vector<RefBook::F> got;
+            Qty rem = q;
+            do {
+                rem = book.match(s, lim, rem, mr);
+                for (std::size_t j = 0; j < mr.count; ++j)
+                    got.push_back({mr.fills[j].resting_id, mr.fills[j].qty, mr.fills[j].price});
+            } while (mr.truncated);
+            ASSERT_EQ(rem, want_rem) << "op " << i;
+            ASSERT_EQ(got.size(), want.size()) << "op " << i;
             for (std::size_t j = 0; j < want.size(); ++j) {
-                ASSERT_EQ(mr.fills[j].resting_id, want[j].id);
-                ASSERT_EQ(mr.fills[j].qty, want[j].q);
-                ASSERT_EQ(mr.fills[j].price, want[j].p);
+                ASSERT_EQ(got[j].id, want[j].id);
+                ASSERT_EQ(got[j].q, want[j].q);
+                ASSERT_EQ(got[j].p, want[j].p);
             }
             std::erase_if(live, [&](OrderId id) { return !ref.where.contains(id); });
         }

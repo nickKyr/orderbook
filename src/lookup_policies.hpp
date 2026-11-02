@@ -15,6 +15,7 @@
 #include <vector>
 #include <unordered_map>
 #include <optional>
+#include <bit>
 #include <cstdint>
 
 // ---------------------------------------------------------------------------
@@ -33,7 +34,7 @@ public:
         auto it = map_.find(id);
         return it == map_.end() ? std::nullopt : std::optional<uint32_t>(it->second);
     }
-    void insert(OrderId id, uint32_t slot) { map_[id] = slot; }
+    bool insert(OrderId id, uint32_t slot) { map_[id] = slot; return true; }
     void erase(OrderId id) { map_.erase(id); }
 
     static constexpr const char* name() { return "unordered_map (chaining hash map)"; }
@@ -68,12 +69,13 @@ public:
     }
     bool contains(OrderId id) const { return find(id).has_value(); }
 
-    void insert(OrderId id, uint32_t slot) {
+    bool insert(OrderId id, uint32_t slot) {
         uint32_t idx;
         if (free_head_ != UINT32_MAX) { idx = free_head_; free_head_ = nodes_[idx].next; }
         else { idx = static_cast<uint32_t>(nodes_.size()); nodes_.push_back({}); }
         nodes_[idx] = Node{id, slot, head_};
         head_ = idx;
+        return true;
     }
     void erase(OrderId id) {
         uint32_t* prev_next = &head_;
@@ -101,31 +103,52 @@ public:
 //    been proposed as: not a linked list, but a direct-mapped array.
 // ---------------------------------------------------------------------------
 class DirectArrayLookup {
-    std::vector<uint32_t> slots_;   // slots_[id - base_] == pool slot, or EMPTY
-    OrderId base_;
-    static constexpr uint32_t EMPTY = UINT32_MAX;
+    // Fixed-size, ring-mapped table: entry (id & mask_) holds {id, slot}.
+    // Storing the full id lets find() tell "my order" from "an older order
+    // that maps to the same entry", so the table never needs to grow: it works
+    // for a whole day of monotonically increasing IDs. The original grew a
+    // std::vector to (id - base + 1) inside add_order: a heap allocation on the
+    // hot path, unbounded memory for large ids, and for id < base an index of
+    // SIZE_MAX -> resize(0) -> out-of-bounds write.
+    //
+    // Constraint: the span of LIVE ids must stay below table_size(). An insert
+    // whose entry is still held by a resting older order is rejected (returns
+    // false) instead of overwriting it.
+    struct Entry { OrderId key; uint32_t slot; };
+    static constexpr OrderId kEmpty = UINT64_MAX;   // reserved; never a valid id here
+    std::vector<Entry> table_;
+    size_t mask_;
 
 public:
-    explicit DirectArrayLookup(size_t capacity_hint = 0, OrderId base = 1)
-        : slots_(capacity_hint ? capacity_hint : 1, EMPTY), base_(base) {}
+    // 8x headroom over the max number of live orders for the live-id span.
+    static constexpr size_t table_size_for(size_t capacity_hint) {
+        return std::bit_ceil(capacity_hint < 8 ? size_t{64} : capacity_hint * 8);
+    }
+
+    explicit DirectArrayLookup(size_t capacity_hint = 1024)
+        : table_(table_size_for(capacity_hint), Entry{kEmpty, UINT32_MAX}),
+          mask_(table_.size() - 1) {}
 
     bool contains(OrderId id) const {
-        size_t i = id - base_;
-        return i < slots_.size() && slots_[i] != EMPTY;
+        return id != kEmpty && table_[id & mask_].key == id;
     }
     std::optional<uint32_t> find(OrderId id) const {
-        size_t i = id - base_;
-        if (i >= slots_.size() || slots_[i] == EMPTY) return std::nullopt;
-        return slots_[i];
+        const Entry& e = table_[id & mask_];
+        if (id == kEmpty || e.key != id) return std::nullopt;
+        return e.slot;
     }
-    void insert(OrderId id, uint32_t slot) {
-        size_t i = id - base_;
-        if (i >= slots_.size()) slots_.resize(i + 1, EMPTY);
-        slots_[i] = slot;
+    // false = entry held by another live order (live-id span too wide) or
+    // reserved id; the caller must reject the order. Never allocates.
+    bool insert(OrderId id, uint32_t slot) {
+        Entry& e = table_[id & mask_];
+        if (id == kEmpty || e.key != kEmpty) return false;
+        e = Entry{id, slot};
+        return true;
     }
     void erase(OrderId id) {
-        size_t i = id - base_;
-        if (i < slots_.size()) slots_[i] = EMPTY;
+        Entry& e = table_[id & mask_];
+        if (e.key == id) e.key = kEmpty;
     }
+    size_t table_size() const { return table_.size(); }
     static constexpr const char* name() { return "direct array (sequential IDs, no hashing)"; }
 };
