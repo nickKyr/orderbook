@@ -198,6 +198,22 @@ TYPED_TEST(OrderBookTest, MatchIgnoresNonPositiveQty) {
     EXPECT_EQ(b.qty_at(Side::Sell, 200), 10);
 }
 
+TYPED_TEST(OrderBookTest, LevelTotalDoesNotWrap) {
+    // With Qty = uint32_t the level total used to be a Qty too: two orders of
+    // 3e9 at one price showed a total of 1,705,032,704. Totals are QtyTotal now.
+    auto& b = this->book;
+    constexpr Qty big = std::numeric_limits<Qty>::max() / 2 + 1;   // 2^31 for uint32_t
+    for (OrderId id = 1; id <= 3; ++id) ASSERT_TRUE(b.add_order(id, Side::Buy, 150, big));
+    EXPECT_EQ(b.qty_at(Side::Buy, 150), QtyTotal{big} * 3);
+    EXPECT_EQ(b.best_bid_qty(), QtyTotal{big} * 3);
+    ASSERT_TRUE(b.cancel_order(2));
+    EXPECT_EQ(b.qty_at(Side::Buy, 150), QtyTotal{big} * 2);
+    b.match(Side::Sell, 150, big, this->mr);                       // fills order 1 exactly
+    ASSERT_EQ(this->mr.count, 1u);
+    EXPECT_EQ(this->mr.fills[0].resting_id, 1u);
+    EXPECT_EQ(b.best_bid_qty(), QtyTotal{big});
+}
+
 TEST(OrderBookConfig, ConstructorRejectsBadConfiguration) {
     // Checked before anything is allocated, so a huge num_levels throws
     // instead of trying to allocate it.
@@ -292,10 +308,10 @@ struct RefBook {
     }
     std::optional<Price> best_bid() const { return bids.empty() ? std::nullopt : std::optional{bids.rbegin()->first}; }
     std::optional<Price> best_ask() const { return asks.empty() ? std::nullopt : std::optional{asks.begin()->first}; }
-    Qty total(Side s, Price p) const {
+    QtyTotal total(Side s, Price p) const {
         auto& m = s == Side::Buy ? bids : asks;
         auto it = m.find(p);
-        Qty t = 0;
+        QtyTotal t = 0;
         if (it != m.end()) for (auto& o : it->second) t += o.qty;
         return t;
     }

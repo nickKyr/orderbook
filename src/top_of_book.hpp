@@ -10,8 +10,8 @@
 struct alignas(64) TopOfBook {
     Price bid_price = 0;
     Price ask_price = 0;
-    Qty   bid_qty   = 0;
-    Qty   ask_qty   = 0;
+    QtyTotal bid_qty = 0;   // level totals, so QtyTotal (see types.hpp)
+    QtyTotal ask_qty = 0;
 };
 
 static_assert(sizeof(TopOfBook) == 64, "TopOfBook should occupy exactly one cache line");

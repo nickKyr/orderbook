@@ -162,13 +162,13 @@ public:
         auto idx = ask_occ_.find_first();
         return idx ? std::optional{index_to_price(*idx)} : std::nullopt;
     }
-    Qty qty_at(Side side, Price price) const {
+    QtyTotal qty_at(Side side, Price price) const {
         int idx = level_index(price);
         if (idx < 0) return 0;
         return (side == Side::Buy) ? bids_[idx].total_qty : asks_[idx].total_qty;
     }
-    Qty best_bid_qty() const { auto i = bid_occ_.find_last(); return i ? bids_[*i].total_qty : 0; }
-    Qty best_ask_qty() const { auto i = ask_occ_.find_first(); return i ? asks_[*i].total_qty : 0; }
+    QtyTotal best_bid_qty() const { auto i = bid_occ_.find_last(); return i ? bids_[*i].total_qty : 0; }
+    QtyTotal best_ask_qty() const { auto i = ask_occ_.find_first(); return i ? asks_[*i].total_qty : 0; }
 
     static constexpr const char* lookup_name() { return LookupPolicy::name(); }
 
@@ -179,7 +179,7 @@ private:
         uint32_t next = UINT32_MAX; // index into pool_ for the next order in this level
     };
     struct PriceLevel {
-        Qty      total_qty = 0;
+        QtyTotal total_qty = 0;   // wider than Qty: sum of every order at this level
         uint32_t head = UINT32_MAX; // index  into pool_ of the first (oldest) order at this price level
         uint32_t tail = UINT32_MAX; // index  into pool_ of the last (newest) order at this price level
         bool     empty() const { return head == UINT32_MAX; }
