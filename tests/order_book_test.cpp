@@ -4,11 +4,12 @@
 // Tests named KnownBug_* assert current *buggy* behaviour on purpose. The
 // commit that fixes each bug rewrites its test to assert the fix.
 // Fixed so far: DirectArrayLookup overflow (commit 2), input validation (commit 3),
-// level totals (3b), dropped fills in match() (commit 4).
+// level totals (3b), dropped fills in match() (commit 4), stale snapshot (commit 5).
 
 #include "types.hpp"
 #include "lookup_policies.hpp"
 #include "order_book.hpp"
+#include "top_of_book.hpp"
 
 #include <gtest/gtest.h>
 
@@ -251,6 +252,44 @@ TYPED_TEST(OrderBookTest, LevelTotalDoesNotWrap) {
     ASSERT_EQ(this->mr.count, 1u);
     EXPECT_EQ(this->mr.fills[0].resting_id, 1u);
     EXPECT_EQ(b.best_bid_qty(), QtyTotal{big});
+}
+
+// ---- Top-of-book snapshot (fixed in commit 5) ----
+
+TYPED_TEST(OrderBookTest, SnapshotOfEmptyBookHasNoSides) {
+    const TopOfBook t = make_top_of_book(this->book);
+    EXPECT_FALSE(t.has_bid);
+    EXPECT_FALSE(t.has_ask);
+    EXPECT_EQ(t.bid_price, 0);
+    EXPECT_EQ(t.ask_qty, 0u);
+}
+
+TYPED_TEST(OrderBookTest, SnapshotClearsASideThatEmptied) {
+    // Before commit 5 the demo only overwrote a price while that side was
+    // non-empty: after the last bid left, readers saw the old price with qty 0.
+    auto& b = this->book;
+    ASSERT_TRUE(b.add_order(1, Side::Buy, 150, 10));
+    ASSERT_TRUE(b.add_order(2, Side::Sell, 160, 7));
+    TopOfBook t = make_top_of_book(b);
+    EXPECT_TRUE(t.has_bid);
+    EXPECT_EQ(t.bid_price, 150);
+    EXPECT_EQ(t.bid_qty, 10u);
+    EXPECT_TRUE(t.has_ask);
+    EXPECT_EQ(t.ask_price, 160);
+    EXPECT_EQ(t.ask_qty, 7u);
+
+    ASSERT_TRUE(b.cancel_order(1));                    // bid side now empty
+    t = make_top_of_book(b);
+    EXPECT_FALSE(t.has_bid);
+    EXPECT_EQ(t.bid_price, 0);                         // not the stale 150
+    EXPECT_EQ(t.bid_qty, 0u);
+    EXPECT_TRUE(t.has_ask);
+    EXPECT_EQ(t.ask_price, 160);
+
+    b.match(Side::Buy, 160, 7, this->mr);              // ask side emptied by a trade
+    t = make_top_of_book(b);
+    EXPECT_FALSE(t.has_ask);
+    EXPECT_EQ(t.ask_price, 0);
 }
 
 TEST(OrderBookConfig, ConstructorRejectsBadConfiguration) {

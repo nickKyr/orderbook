@@ -27,7 +27,6 @@
 #include <thread>
 #include <atomic>
 #include <vector>
-#include <cassert>
 #include <iostream>
 
 enum class EventType : uint8_t { Add, Cancel, Trade };
@@ -45,6 +44,14 @@ struct MarketDataEvent {
 // is the right default absent a guarantee that IDs are sequential.
 using Book = OrderBook<HashMapLookup>;
 
+// Always-on check. The demo used assert(), but the default Release build
+// defines NDEBUG, which compiles every assert() away -- "All checks passed"
+// was printed without anything being checked.
+static int g_failures = 0;
+static void check(bool ok, const char* what) {
+    if (!ok) { std::cerr << "CHECK FAILED: " << what << "\n"; ++g_failures; }
+}
+
 int main() {
     Book book(/*base_price=*/9000, /*tick_size=*/1, /*num_levels=*/2000);
 
@@ -53,12 +60,14 @@ int main() {
     TopOfBook snapshot;
 
     std::atomic<bool>     feed_done{false};
+    // Written only by the engine thread (relaxed stores, no fetch_add: a
+    // LOCK-prefixed read-modify-write buys nothing with a single writer).
     std::atomic<uint64_t> events_applied{0};
     std::atomic<uint64_t> fills_total{0};
 
     // Scripted sequence -- delivered through the SPSC queue. With exactly
     // one producer, the engine applies these in this exact order, so the
-    // final state is deterministic and checkable with assert().
+    // final state is deterministic and checkable.
     const std::vector<MarketDataEvent> script = {
         {EventType::Add,    1, Side::Buy,  9998, 100},
         {EventType::Add,    2, Side::Buy,  9999, 50},
@@ -82,6 +91,7 @@ int main() {
     std::thread engine_thread([&] {
         pin_this_thread_to_core(hw > 3 ? 3 : (hw > 1 ? 1 : 0));
         Book::MatchResult mr;
+        uint64_t applied = 0, fills = 0;   // engine-local counters
 
         while (true) {
             MarketDataEvent ev;
@@ -95,23 +105,22 @@ int main() {
                         Qty rem = ev.qty;
                         do {
                             rem = book.match(ev.side, ev.price, rem, mr);
-                            fills_total.fetch_add(mr.count, std::memory_order_relaxed);
+                            fills += mr.count;
                         } while (mr.truncated);
+                        fills_total.store(fills, std::memory_order_relaxed);
                         break;
                     }
                 }
-                events_applied.fetch_add(1, std::memory_order_relaxed);
+                events_applied.store(++applied, std::memory_order_relaxed);
 
-                // The only lock in the whole pipeline: four fields, a few
-                // nanoseconds, once per event.
+                // The only lock in the whole pipeline: a few field writes, a
+                // few nanoseconds, once per event. The snapshot is built
+                // outside the lock; every field is rewritten each time.
+                const TopOfBook tob = make_top_of_book(book);
                 snapshot_lock.lock();
-                if (auto bb = book.best_bid()) snapshot.bid_price = *bb;
-                if (auto ba = book.best_ask()) snapshot.ask_price = *ba;
-                snapshot.bid_qty = book.best_bid_qty();
-                snapshot.ask_qty = book.best_ask_qty();
+                snapshot = tob;
                 snapshot_lock.unlock();
-            } else if (feed_done.load(std::memory_order_acquire)
-                       && events_applied.load(std::memory_order_relaxed) == script.size()) {
+            } else if (feed_done.load(std::memory_order_acquire) && applied == script.size()) {
                 break;
             }
         }
@@ -120,10 +129,22 @@ int main() {
     feed_thread.join();
     engine_thread.join();
 
-    assert(book.best_bid() == 9999);
-    assert(book.qty_at(Side::Buy, 9999) == 25);
-    assert(book.qty_at(Side::Sell, 10002) == 30);
-    assert(fills_total.load() == 2);
+    snapshot_lock.lock();
+    const TopOfBook read_copy = snapshot;
+    snapshot_lock.unlock();
+
+    check(book.best_bid() == 9999, "best bid is 9999");
+    check(book.qty_at(Side::Buy, 9999) == 25, "25 lots bid at 9999");
+    check(book.qty_at(Side::Sell, 10002) == 30, "30 lots offered at 10002");
+    check(fills_total.load() == 2, "2 fills");
+    check(events_applied.load() == script.size(), "every event applied");
+    // The snapshot a strategy thread reads must match the book exactly.
+    check(read_copy.has_bid && read_copy.bid_price == 9999 && read_copy.bid_qty == 25, "snapshot bid 9999 x 25");
+    check(read_copy.has_ask && read_copy.ask_price == 10002 && read_copy.ask_qty == 30, "snapshot ask 10002 x 30");
+    if (g_failures) {
+        std::cerr << g_failures << " check(s) failed\n";
+        return 1;
+    }
 
     std::cout << "All checks passed.\n\n";
     std::cout << "Lookup policy: " << Book::lookup_name() << "\n\n";
@@ -131,10 +152,6 @@ int main() {
     std::cout << "Final book (read via OrderBook directly):\n";
     std::cout << "  best bid: " << *book.best_bid() << " x " << book.best_bid_qty() << "\n";
     std::cout << "  best ask: " << *book.best_ask() << " x " << book.best_ask_qty() << "\n\n";
-
-    snapshot_lock.lock();
-    TopOfBook read_copy = snapshot;
-    snapshot_lock.unlock();
 
     std::cout << "Final snapshot (read via cross-thread TopOfBook, as a strategy thread would):\n";
     std::cout << "  bid: " << read_copy.bid_price << " x " << read_copy.bid_qty << "\n";
