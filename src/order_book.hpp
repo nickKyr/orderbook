@@ -112,12 +112,18 @@ public:
         return true;
     }
 
-    // Zero-allocation match: fills go into the caller-provided MatchResult,
-    // capped at MAX_FILLS -- no heap traffic on the hot path.
-    void match(Side aggressor_side, Price limit_price, Qty qty, MatchResult& out) {
+    // Zero-allocation match against the opposite side, up to limit_price.
+    // Fills go into the caller-provided MatchResult (no heap traffic).
+    //
+    // Returns the quantity NOT traded. If out.truncated is set, matching
+    // stopped because the fill buffer was full -- BEFORE touching the next
+    // resting order -- so nothing is lost: drain out.fills and call again
+    // with the returned quantity. (Before this fix, match() kept trading
+    // after MAX_FILLS and silently dropped the extra fills.)
+    Qty match(Side aggressor_side, Price limit_price, Qty qty, MatchResult& out) {
         out.count = 0;
         out.truncated = false;
-        if (qty <= 0) return;
+        if (qty <= 0) return 0;
         bool is_buy = (aggressor_side == Side::Buy);
 
         while (qty > 0) {
@@ -132,12 +138,15 @@ public:
 
             uint32_t slot = level.head;
             while (slot != UINT32_MAX && qty > 0) {
+                if (out.count == MAX_FILLS) {   // buffer full: stop before trading more
+                    out.truncated = true;
+                    return qty;
+                }
                 uint32_t next_slot = pool_[slot].next;
                 Order& resting = pool_[slot].order;
 
                 Qty traded = std::min(qty, resting.qty);
-                if (out.count < MAX_FILLS) out.fills[out.count++] = {resting.id, traded, level_price};
-                else out.truncated = true;
+                out.fills[out.count++] = {resting.id, traded, level_price};
 
                 resting.qty     -= traded;
                 level.total_qty -= traded;
@@ -152,6 +161,7 @@ public:
             }
             if (level.empty()) occupancy(is_buy ? Side::Sell : Side::Buy).clear(idx);
         }
+        return qty;
     }
 
     std::optional<Price> best_bid() const {

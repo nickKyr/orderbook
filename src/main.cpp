@@ -89,10 +89,16 @@ int main() {
                 switch (ev.type) {
                     case EventType::Add:    book.add_order(ev.id, ev.side, ev.price, ev.qty); break;
                     case EventType::Cancel: book.cancel_order(ev.id); break;
-                    case EventType::Trade:
-                        book.match(ev.side, ev.price, ev.qty, mr);
-                        fills_total.fetch_add(mr.count, std::memory_order_relaxed);
+                    case EventType::Trade: {
+                        // match() stops when its fill buffer is full and
+                        // returns what's left; keep going until it's done.
+                        Qty rem = ev.qty;
+                        do {
+                            rem = book.match(ev.side, ev.price, rem, mr);
+                            fills_total.fetch_add(mr.count, std::memory_order_relaxed);
+                        } while (mr.truncated);
                         break;
+                    }
                 }
                 events_applied.fetch_add(1, std::memory_order_relaxed);
 
