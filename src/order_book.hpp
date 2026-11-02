@@ -45,6 +45,10 @@
 
 template <class LookupPolicy, size_t MaxOrders = (1 << 16)>
 class OrderBook {
+    // Pool slots are uint32_t and UINT32_MAX means "no slot", so the pool must
+    // be non-empty (the constructor calls pool_.back()) and smaller than that.
+    static_assert(MaxOrders > 0 && MaxOrders < UINT32_MAX,
+                  "MaxOrders must be in [1, UINT32_MAX)");
 public:
     static constexpr size_t MAX_FILLS = 64;
     struct Fill { OrderId resting_id; Qty qty; Price price; };

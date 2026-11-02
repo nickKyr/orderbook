@@ -18,7 +18,7 @@ choice for this problem.
 ```
 src/
   types.hpp              Core value types: OrderId, Price, Qty, Side, Order
-  occupancy_bitset.hpp   O(1) best-price tracking via ctz/clz
+  occupancy_bitset.hpp   Best-price search via ctz/clz, one word per 64 levels
   lookup_policies.hpp    HashMapLookup, LinkedListLookup, DirectArrayLookup
   order_book.hpp         OrderBook<LookupPolicy> -- the book itself
   spinlock.hpp           TTAS spinlock for the snapshot publish
@@ -149,8 +149,10 @@ Price-time priority requires FIFO ordering within a level, with O(1)
 insert/remove at a known position. `std::list` would allocate one node per
 order; instead, `OrderNode` objects live in a pre-allocated pool
 (`std::vector<>`), linked by `uint32_t` indices rather than
-pointers, with a free list threaded through the same pool. Zero allocation
-after startup.
+pointers, with a free list threaded through the same pool, so the pool
+never allocates after startup. (The default `HashMapLookup` still does:
+`std::unordered_map` allocates one node per order. See the lookup policies
+below.)
 
 **This solves a different problem than OrderId lookup below** — here we
 always already know which price level (bucket) to look in; the list only
@@ -220,9 +222,9 @@ rather than argued:
 
 | Policy | Mechanism | Expected complexity |
 |---|---|---|
-| `HashMapLookup` | `std::unordered_map` | O(1) average, chained nodes |
+| `HashMapLookup` | `std::unordered_map` | O(1) average, chained nodes, one allocation per order |
 | `LinkedListLookup` | walk from head | **O(n)** — included to demonstrate why it's wrong here |
-| `DirectArrayLookup` | `id - base` indexes an array directly | O(1), no hashing, no probing |
+| `DirectArrayLookup` | fixed table indexed by `id & mask`, full id stored to verify | O(1), no hashing, never resizes |
 
 `DirectArrayLookup` is the one *actually* faster than the hash map, and
 it's a legitimate real-world option whenever OrderId is assigned

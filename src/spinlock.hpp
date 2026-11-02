@@ -9,11 +9,16 @@
 #include <atomic>
 #include <thread>
 
+// Spin-wait hint: tells the CPU we're busy-waiting, without leaving user space.
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #define OB_CPU_PAUSE() _mm_pause()
+#elif defined(__aarch64__) || defined(__arm64__)
+// Apple Silicon / ARM64: the YIELD hint instruction. Previously this fell
+// through to std::this_thread::yield(), a system call on every spin.
+#define OB_CPU_PAUSE() asm volatile("yield" ::: "memory")
 #else
-#define OB_CPU_PAUSE() std::this_thread::yield()
+#define OB_CPU_PAUSE() std::this_thread::yield()   // unknown CPU: fall back to the OS
 #endif
 
 class Spinlock {
