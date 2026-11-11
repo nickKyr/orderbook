@@ -33,5 +33,16 @@ tsan:
   script:
     - cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DOB_SANITIZE=thread
     - cmake --build build -j
-    - ./build/unit_tests --gtest_filter='SpscQueue*:Spinlock*'
-    - ./build/main_demo
+    # ThreadSanitizer in GCC 13 can't start when the kernel randomizes addresses
+    # with more than 28 bits ("unexpected memory mapping"), so run with address
+    # randomization off. If the runner forbids that, exit 77: shown as a warning.
+    - |
+      if setarch "$(uname -m)" -R true 2>/dev/null; then
+        setarch "$(uname -m)" -R ./build/unit_tests --gtest_filter='SpscQueue*:Spinlock*'
+        setarch "$(uname -m)" -R ./build/main_demo
+      else
+        echo "This runner does not allow disabling ASLR; ThreadSanitizer tests were NOT run."
+        exit 77
+      fi
+  allow_failure:
+    exit_codes: 77
