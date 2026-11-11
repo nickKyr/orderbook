@@ -1,0 +1,75 @@
+# Git hooks, managed by pre-commit (https://pre-commit.com).
+#
+#   pre-commit: clang-format on the staged C++ files, trailing whitespace,
+#               end-of-file newline, YAML syntax.
+#   pre-push:   configure (first time), build, run all tests; the push is
+#               aborted if anything fails.
+#
+# One-time setup per clone:
+#   brew install pre-commit        (or: pip install pre-commit)
+#   pre-commit install             # installs both hooks (see default_install_hook_types)
+#
+# Run by hand:   pre-commit run --all-files                      (the pre-commit hooks)
+#                pre-commit run --hook-stage pre-push --all-files
+# Skip once:     git commit --no-verify   /   git push --no-verify
+
+default_install_hook_types: [pre-commit, pre-push]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files
+        args: [--maxkb=2048]   # benchmark CSVs are fine; a full ITCH day is not
+
+  - repo: https://github.com/pre-commit/mirrors-clang-format
+    rev: v18.1.8
+    hooks:
+      - id: clang-format
+        types_or: [c++]
+        stages: [pre-commit]
+
+  - repo: local
+    hooks:
+      - id: build-and-test
+        name: build and run all tests
+        language: system
+        stages: [pre-push]
+        always_run: true        # run even if the pushed commits match no files
+        pass_filenames: false   # the script takes no file arguments
+        verbose: true           # show the build/test output on success too
+        entry: sh
+        args:
+          - -c
+          - |
+            # GUI git clients don't load your shell profile; make Homebrew tools visible.
+            export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+            BUILD_DIR=build
+
+            # The hook tests the working tree, which may differ from the commits being pushed.
+            if ! git diff --quiet || ! git diff --cached --quiet; then
+                echo "pre-push: warning: uncommitted changes; testing the working tree, not exactly what is pushed"
+            fi
+
+            # Configure only if the build folder doesn't exist yet (first run / after rm -rf build).
+            if [ ! -f "$BUILD_DIR/CMakeCache.txt" ]; then
+                echo "pre-push: configuring $BUILD_DIR ..."
+                cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release || { echo "pre-push: cmake configure FAILED"; exit 1; }
+            fi
+
+            echo "pre-push: building ..."
+            cmake --build "$BUILD_DIR" --parallel || { echo "pre-push: build FAILED, push aborted"; exit 1; }
+
+            echo "pre-push: running tests ..."
+            ctest --test-dir "$BUILD_DIR" --output-on-failure || {
+                echo "pre-push: tests FAILED, push aborted (use 'git push --no-verify' to skip)"
+                exit 1
+            }
+
+            echo "pre-push: running the pipeline demo ..."
+            "$BUILD_DIR/main_demo" > /dev/null || { echo "pre-push: main_demo FAILED, push aborted"; exit 1; }
+
+            echo "pre-push: all tests passed"

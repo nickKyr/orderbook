@@ -45,3 +45,10 @@ tsan:
     - $NOASLR ./build/main_demo
   allow_failure:
     exit_codes: 77
+
+format:
+  stage: test
+  image: python:3.12-slim
+  script:
+    - pip install -q pre-commit
+    - pre-commit run --all-files --show-diff-on-failure

@@ -1,0 +1,21 @@
+# Code style for the whole project (src/, tests/). Enforced on commit by the
+# clang-format hook in .pre-commit-config.yaml. Based on Google style, with
+# the choices this code base already makes: 4-space indent, 110 columns,
+# short one-line functions and conditionals allowed.
+BasedOnStyle: Google
+IndentWidth: 4
+ColumnLimit: 110
+AccessModifierOffset: -4
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AllowShortBlocksOnASingleLine: Always
+AllowShortCaseLabelsOnASingleLine: true
+AlignConsecutiveAssignments: false
+AlignConsecutiveDeclarations: false
+AlignTrailingComments: true
+DerivePointerAlignment: false
+PointerAlignment: Left
+SortIncludes: false
+IncludeBlocks: Preserve
+SpacesBeforeTrailingComments: 3

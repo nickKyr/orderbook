@@ -69,6 +69,18 @@ Thread pinning (`thread_utils.hpp`) is Linux-only via
 `pthread_setaffinity_np`; it silently no-ops (returns `false`) on other
 platforms, so all targets still build and run.
 
+### Git hooks
+
+Formatting and tests run locally through [pre-commit](https://pre-commit.com):
+
+```bash
+brew install pre-commit clang-format     # once per machine
+pre-commit install                       # once per clone
+```
+
+After that, every commit is formatted with clang-format (`.clang-format`), and every
+push builds the project and runs all tests first. Skip once with `--no-verify`.
+
 ## Exporting and plotting benchmark results
 
 ```bash
@@ -123,13 +135,13 @@ exactly one thread (the engine) ever touches it. The only shared,
 lock-protected state in the entire system is the four-field `TopOfBook`
 snapshot — everything else is either single-writer or lock-free.
 
-All orders are stored in `pool_` which is of type `std::vector<OrderNode>`. 
-Orders of the same price level are not stored in a consecutive order, 
+All orders are stored in `pool_` which is of type `std::vector<OrderNode>`.
+Orders of the same price level are not stored in a consecutive order,
 but follow a FIFO approach (doubly linked list), jumping from pool_[m]
-to pool_[n] by using the `[]` operator. Vector functions like `erase` and 
+to pool_[n] by using the `[]` operator. Vector functions like `erase` and
 `insert` at random locations are not used; elements to be deleted are marked and overwritten by using `[]`.
 
-Another two data structures, `bids_`, `asks_` which are of type `std::vector<PriceLevel>` are used 
+Another two data structures, `bids_`, `asks_` which are of type `std::vector<PriceLevel>` are used
 for indicating which order in the `pool_` is the first and the last one for a specific price level.
 If we know the first one (`head`), we know where to start from, this will have an index pointing to the next one (`next`),
 until we reach the last one (`tail`)
@@ -165,7 +177,7 @@ arbitrary key.
 ### Why the occupancy bitset instead of scanning price levels
 
 Finding the best bid/ask by scanning every price level is O(levels).
-`OccupancyBitset` tracks one bit per level and uses `std::countr_zero` / 
+`OccupancyBitset` tracks one bit per level and uses `std::countr_zero` /
 `std::countl_zero` — hardware bit-scan instructions — to find the best
 occupied level in one instruction per 64-bit word touched, rather than one
 branch per level.
