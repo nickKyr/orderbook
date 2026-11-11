@@ -1,5 +1,6 @@
 # Low-Latency Order Book
 [![pipeline status](https://gitlab.com/NikolausK/orderbook/badges/main/pipeline.svg)](https://gitlab.com/NikolausK/orderbook/-/pipelines)
+
 A limit order book containing:
 - pool-allocated storage
 - an array of price levels
