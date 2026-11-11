@@ -8,6 +8,11 @@ stages:
 
 .setup: &setup
   - apt-get update -qq && apt-get install -y -qq cmake > /dev/null
+  # Sanitizer runtimes in GCC 13 can crash at startup when the kernel randomizes
+  # addresses with more than 28 bits. NOASLR runs a command with that switched
+  # off, if the runner allows it (empty otherwise).
+  - if setarch "$(uname -m)" -R true 2>/dev/null; then export NOASLR="setarch $(uname -m) -R"; else export NOASLR=""; fi
+  - echo "NOASLR='$NOASLR'"
 
 release:
   stage: test
@@ -24,8 +29,8 @@ asan-ubsan:
   script:
     - cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DOB_SANITIZE=address,undefined
     - cmake --build build -j
-    - ./build/unit_tests
-    - ./build/main_demo
+    - $NOASLR ./build/unit_tests
+    - $NOASLR ./build/main_demo
 
 tsan:
   stage: test
@@ -33,16 +38,10 @@ tsan:
   script:
     - cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DOB_SANITIZE=thread
     - cmake --build build -j
-    # ThreadSanitizer in GCC 13 can't start when the kernel randomizes addresses
-    # with more than 28 bits ("unexpected memory mapping"), so run with address
-    # randomization off. If the runner forbids that, exit 77: shown as a warning.
-    - |
-      if setarch "$(uname -m)" -R true 2>/dev/null; then
-        setarch "$(uname -m)" -R ./build/unit_tests --gtest_filter='SpscQueue*:Spinlock*'
-        setarch "$(uname -m)" -R ./build/main_demo
-      else
-        echo "This runner does not allow disabling ASLR; ThreadSanitizer tests were NOT run."
-        exit 77
-      fi
+    # ThreadSanitizer cannot start at all without NOASLR on such runners:
+    # exit 77 marks the job as a warning instead of pretending the tests ran.
+    - if [ -z "$NOASLR" ]; then echo "Runner does not allow disabling ASLR; ThreadSanitizer tests were NOT run."; exit 77; fi
+    - $NOASLR ./build/unit_tests --gtest_filter='SpscQueue*:Spinlock*'
+    - $NOASLR ./build/main_demo
   allow_failure:
     exit_codes: 77

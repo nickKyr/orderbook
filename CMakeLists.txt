@@ -42,4 +42,7 @@ enable_testing()
 add_executable(unit_tests tests/order_book_test.cpp tests/concurrency_test.cpp)
 target_link_libraries(unit_tests PRIVATE orderbook ob_warnings GTest::gtest_main Threads::Threads)
 include(GoogleTest)
-gtest_discover_tests(unit_tests)
+# PRE_TEST: list the tests when ctest runs, not as a build step. Running the
+# binary during the build breaks sanitizer builds on machines where the
+# sanitizer runtime cannot start (e.g. CI runners with high ASLR entropy).
+gtest_discover_tests(unit_tests DISCOVERY_MODE PRE_TEST)
