@@ -30,6 +30,7 @@ src/
   benchmark.cpp          Microbenchmark across all three lookup policies (--csv export)
 tests/
   order_book_test.cpp    Unit, known-bug and randomized differential tests (GoogleTest)
+  concurrency_test.cpp   SPSC queue and spinlock tests (run under ThreadSanitizer)
 docs/
   plot_lookup.py                             CSV (or saved text run) -> figures
   baseline_lookup.csv                        Baseline benchmark data for the figures
