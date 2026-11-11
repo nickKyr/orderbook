@@ -110,8 +110,8 @@ generates events                                   owns OrderBook exclusively
                                                  publishes TopOfBook
                                                  under a spinlock
                                                             |
-                                                 [main / "strategy" thread]
-                                                 reads the snapshot
+                                                 [strategy thread]
+                                                 reads the snapshot concurrently
 ```
 ![Threading ownership](docs/threading_ownership_map.svg)
 

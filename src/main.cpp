@@ -11,8 +11,8 @@
 //                                                     publishes TopOfBook
 //                                                     under a spinlock
 //                                                                |
-//                                                     [main / "strategy" thread]
-//                                                     reads the snapshot
+//                                                     [strategy thread]
+//                                                     reads the snapshot concurrently
 //
 // See README.md for build instructions and the full design rationale.
 
@@ -131,8 +131,30 @@ int main() {
         }
     });
 
+    // "Strategy" thread: reads the snapshot while the engine is publishing
+    // it, and checks that every copy it sees is internally consistent
+    // (never a mix of two different updates).
+    std::atomic<bool> engine_done{false};
+    uint64_t snapshots_read = 0, inconsistent = 0;   // strategy thread only; read after join()
+    std::thread strategy_thread([&] {
+        do {
+            TopOfBook t;
+            {
+                std::lock_guard<Spinlock> guard(snapshot_lock);
+                t = snapshot;
+            }
+            ++snapshots_read;
+            if (t.has_bid && t.has_ask && t.bid_price >= t.ask_price) ++inconsistent;   // crossed
+            if (t.has_bid != (t.bid_qty != 0)) ++inconsistent;                          // flag vs size
+            if (t.has_ask != (t.ask_qty != 0)) ++inconsistent;
+            OB_CPU_PAUSE();
+        } while (!engine_done.load(std::memory_order_acquire));
+    });
+
     feed_thread.join();
     engine_thread.join();
+    engine_done.store(true, std::memory_order_release);
+    strategy_thread.join();
 
     TopOfBook read_copy;
     {
@@ -146,6 +168,7 @@ int main() {
     check(fills_total.load() == 2, "2 fills");
     check(events_applied.load() == script.size(), "every event applied");
     check(rejected == 0, "no event rejected");
+    check(snapshots_read > 0 && inconsistent == 0, "strategy thread saw only consistent snapshots");
     // The snapshot a strategy thread reads must match the book exactly.
     check(read_copy.has_bid && read_copy.bid_price == 9999 && read_copy.bid_qty == 25, "snapshot bid 9999 x 25");
     check(read_copy.has_ask && read_copy.ask_price == 10002 && read_copy.ask_qty == 30, "snapshot ask 10002 x 30");
