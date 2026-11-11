@@ -1,0 +1,37 @@
+# Build and test on every push: a Release build, then the same tests under
+# AddressSanitizer + UndefinedBehaviorSanitizer and under ThreadSanitizer.
+
+image: gcc:13
+
+stages:
+  - test
+
+.setup: &setup
+  - apt-get update -qq && apt-get install -y -qq cmake > /dev/null
+
+release:
+  stage: test
+  before_script: *setup
+  script:
+    - cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+    - cmake --build build -j
+    - ctest --test-dir build --output-on-failure -j 4
+    - ./build/main_demo
+
+asan-ubsan:
+  stage: test
+  before_script: *setup
+  script:
+    - cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DOB_SANITIZE=address,undefined
+    - cmake --build build -j
+    - ./build/unit_tests
+    - ./build/main_demo
+
+tsan:
+  stage: test
+  before_script: *setup
+  script:
+    - cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DOB_SANITIZE=thread
+    - cmake --build build -j
+    - ./build/unit_tests --gtest_filter='SpscQueue*:Spinlock*'
+    - ./build/main_demo

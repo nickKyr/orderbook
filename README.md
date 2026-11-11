@@ -1,5 +1,5 @@
 # Low-Latency Order Book
-
+[![pipeline status](https://gitlab.com/NikolausK/orderbook/badges/main/pipeline.svg)](https://gitlab.com/NikolausK/orderbook/-/pipelines)
 A limit order book containing:
 - pool-allocated storage
 - an array of price levels
@@ -50,6 +50,7 @@ is downloaded by CMake on first configure.
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ./build/unit_tests      # characterization + randomized differential tests
+ctest --test-dir build        # the same tests through CTest
 ./build/main_demo
 ./build/benchmark
 ```
