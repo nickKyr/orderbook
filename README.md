@@ -39,7 +39,7 @@ docs/
   lookup_add_cancel_vs_book_size[_dark].png  Mean add/cancel latency vs book size
   lookup_tail_spread[_dark].png              Median and min..p99 spread per policy
 CMakeLists.txt           Build, tests, sanitizer switch
-
+LICENSE                  MIT license
 ```
 
 ## Building
@@ -323,3 +323,7 @@ choice when that guarantee holds.
   reproducible result, not the exact figures above.
 - On Apple Silicon the 41.67 ns clock can't resolve a single add or cancel;
   use the batched means (CSV column `batch_mean`) there.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
