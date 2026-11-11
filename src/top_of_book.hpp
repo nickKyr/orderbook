@@ -6,9 +6,7 @@
 //
 // An empty side is published as has_* = false with price 0 and qty 0.
 // Readers must check has_bid/has_ask: 0 can be a valid price (Price is
-// signed, and a band may include 0). Before this was fixed, the demo only
-// overwrote a price while that side was non-empty, so after the last bid
-// left the book, readers kept seeing the old bid price with qty 0.
+// signed, and a band may include 0).
 
 #pragma once
 #include "types.hpp"

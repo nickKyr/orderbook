@@ -1,14 +1,14 @@
 // order_book.hpp
 //
 // A limit order book designed for a hot path: pool-allocated order storage
-// (no heap traffic after startup), an array of price levels (O(1) index,
+// (the pool never allocates after startup), an array of price levels (O(1) index,
 // cache-sequential -- see the note below on why not std::map), an
-// occupancy bitset for O(1)-ish best-bid/ask, and a zero-allocation
-// match() that writes fills into a caller-provided fixed buffer.
+// occupancy bitset for best bid/ask found by bit-scan, one word per 64 levels,
+// and a zero-allocation match() that writes fills into a caller-provided fixed buffer.
 //
 // Templated on LookupPolicy (see lookup_policies.hpp) so the OrderId ->
 // pool-slot mapping strategy can be swapped and benchmarked independently
-// of everything else -- this is exactly what lets bench/benchmark.cpp
+// of everything else -- this is exactly what lets src/benchmark.cpp
 // compare unordered_map vs a linked list vs direct array indexing without
 // duplicating the book logic three times.
 //
@@ -74,11 +74,15 @@ public:
         free_head_ = 0;
     }
 
-    bool add_order(OrderId id, Side side, Price price, Qty qty) {
-        // qty <= 0 used to be accepted: negative level totals, a "best bid"
-        // of size -50, zero-size fills. Side is an enum but can still hold
-        // any uint8_t value (e.g. from a decoded message), so check it too.
-        if (qty <= 0) return false;
+    // avoid copying by accident
+    OrderBook(const OrderBook&) = delete;
+
+    OrderBook& operator=(const OrderBook&) = delete;
+
+    [[nodiscard]] bool add_order(OrderId id, Side side, Price price, Qty qty) {
+        // Reject empty orders. Side is an enum but can hold any uint8_t value
+        // (e.g. from a decoded message), so validate it too.
+        if (qty == 0) return false;
         if (side != Side::Buy && side != Side::Sell) return false;
         int idx = level_index(price);
         if (idx < 0) return false;
@@ -100,7 +104,7 @@ public:
         return true;
     }
 
-    bool cancel_order(OrderId id) {
+    [[nodiscard]] bool cancel_order(OrderId id) {
         auto slot_opt = lookup_.find(id);
         if (!slot_opt) return false;
         uint32_t slot = *slot_opt;
@@ -122,12 +126,11 @@ public:
     // Returns the quantity NOT traded. If out.truncated is set, matching
     // stopped because the fill buffer was full -- BEFORE touching the next
     // resting order -- so nothing is lost: drain out.fills and call again
-    // with the returned quantity. (Before this fix, match() kept trading
-    // after MAX_FILLS and silently dropped the extra fills.)
+    // with the returned quantity.
     Qty match(Side aggressor_side, Price limit_price, Qty qty, MatchResult& out) {
         out.count = 0;
         out.truncated = false;
-        if (qty <= 0) return 0;
+        if (qty == 0) return 0;
         bool is_buy = (aggressor_side == Side::Buy);
 
         while (qty > 0) {

@@ -24,6 +24,7 @@
 class Spinlock {
     std::atomic_flag flag_ = ATOMIC_FLAG_INIT;
 public:
+
     void lock() {
         // Outer loop: the only place a real (expensive) RMW write happens.
         while (flag_.test_and_set(std::memory_order_acquire)) {
@@ -34,5 +35,10 @@ public:
                 OB_CPU_PAUSE();
         }
     }
+
+    bool try_lock() {
+        return !flag_.test_and_set(std::memory_order_acquire);
+    }
+
     void unlock() { flag_.clear(std::memory_order_release); }
 };

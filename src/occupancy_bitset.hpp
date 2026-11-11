@@ -15,6 +15,7 @@
 #include <optional>
 #include <cstdint>
 #include <cstddef>
+#include <bit>
 
 class OccupancyBitset {
     std::vector<uint64_t> words_;
@@ -29,14 +30,14 @@ public:
     std::optional<size_t> find_first() const {
         for (size_t w = 0; w < words_.size(); ++w)
             if (words_[w])
-                return w * 64 + static_cast<size_t>(__builtin_ctzll(words_[w]));
+                return w * 64 + static_cast<size_t>(std::countr_zero(words_[w]));
         return std::nullopt;
     }
     // Highest set bit overall -- best bid (highest occupied price).
     std::optional<size_t> find_last() const {
         for (size_t w = words_.size(); w-- > 0; )
             if (words_[w])
-                return w * 64 + 63 - static_cast<size_t>(__builtin_clzll(words_[w]));
+                return w * 64 + 63 - static_cast<size_t>(std::countl_zero(words_[w]));
         return std::nullopt;
     }
 };

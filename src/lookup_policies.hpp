@@ -5,7 +5,7 @@
 // book logic can be benchmarked against each lookup strategy directly --
 // this is what answers "why not a linked list instead of unordered_map":
 // a linked list is O(n) per lookup here, strictly worse, and the
-// benchmark (bench/benchmark.cpp) demonstrates exactly how much worse as
+// benchmark (src/benchmark.cpp) demonstrates exactly how much worse as
 // the book grows. DirectArrayLookup is included as the genuinely faster
 // alternative when order IDs are sequential, which is the realistic case
 // in a system that assigns its own order IDs.
@@ -106,10 +106,7 @@ class DirectArrayLookup {
     // Fixed-size, ring-mapped table: entry (id & mask_) holds {id, slot}.
     // Storing the full id lets find() tell "my order" from "an older order
     // that maps to the same entry", so the table never needs to grow: it works
-    // for a whole day of monotonically increasing IDs. The original grew a
-    // std::vector to (id - base + 1) inside add_order: a heap allocation on the
-    // hot path, unbounded memory for large ids, and for id < base an index of
-    // SIZE_MAX -> resize(0) -> out-of-bounds write.
+    // for a whole day of monotonically increasing IDs.
     //
     // Constraint: the span of LIVE ids must stay below table_size(). An insert
     // whose entry is still held by a resting older order is rejected (returns

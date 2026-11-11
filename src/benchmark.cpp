@@ -134,21 +134,20 @@ void print_row(const char* op, const char* policy, size_t n, const Stats& s) {
 }
 
 // Runs add_order and cancel_order benchmarks for one lookup policy at one
-// book size N. Returns nothing -- prints directly, matching the style of
-// a quick interview-style benchmark rather than a full harness with
-// structured output.
+// book size N. Prints one row per operation and, with --csv, writes the
+// same data to a file.
 template <class LookupPolicy>
 void run_for_size(const char* policy_name, size_t n, double cycles_per_ns) {
     constexpr size_t MAX_ORDERS = 1 << 17;   // must exceed largest N + extra ops below
     using Book = OrderBook<LookupPolicy, MAX_ORDERS>;
 
-    Book book(/*base_price=*/1, /*tick_size=*/1, /*num_levels=*/static_cast<int>(n) + 600);
+    Book book(/*base_price=*/1, /*tick_size=*/1, /*num_levels=*/n + 600);
 
     // Pre-populate with n resting orders, ids 1..n, spread across distinct
     // price levels so none of them match each other. Untimed -- this is
     // setup, not part of the measurement.
     for (size_t i = 1; i <= n; ++i)
-        book.add_order(static_cast<OrderId>(i), Side::Buy, static_cast<Price>(i), 10);
+        (void)book.add_order(static_cast<OrderId>(i), Side::Buy, static_cast<Price>(i), 10);
 
     // --- Benchmark: add_order on a book that already holds n orders ---
     // For LinkedListLookup, add_order's duplicate-id check scans the
@@ -160,7 +159,7 @@ void run_for_size(const char* policy_name, size_t n, double cycles_per_ns) {
     for (size_t i = 0; i < ADD_SAMPLES; ++i) {
         OrderId new_id = static_cast<OrderId>(n + 1 + i);
         uint64_t t0 = rdtsc();
-        book.add_order(new_id, Side::Sell, static_cast<Price>(n + 1 + i), 10);
+        (void)book.add_order(new_id, Side::Sell, static_cast<Price>(n + 1 + i), 10);
         uint64_t t1 = rdtsc();
         add_cycles.push_back(t1 - t0);
     }
@@ -180,7 +179,7 @@ void run_for_size(const char* policy_name, size_t n, double cycles_per_ns) {
     cancel_cycles.reserve(cancel_count);
     for (size_t i = 0; i < cancel_count; ++i) {
         uint64_t t0 = rdtsc();
-        book.cancel_order(ids[i]);
+        (void)book.cancel_order(ids[i]);
         uint64_t t1 = rdtsc();
         cancel_cycles.push_back(t1 - t0);
     }
@@ -189,14 +188,14 @@ void run_for_size(const char* policy_name, size_t n, double cycles_per_ns) {
 
     // --- Batched pass on an identical fresh book: same ops, timed BATCH at a
     // time, so the mean per op survives a clock coarser than one operation. ---
-    Book bbook(/*base_price=*/1, /*tick_size=*/1, /*num_levels=*/static_cast<int>(n) + 600);
+    Book bbook(/*base_price=*/1, /*tick_size=*/1, /*num_levels=*/n + 600);
     for (size_t i = 1; i <= n; ++i)
-        bbook.add_order(static_cast<OrderId>(i), Side::Buy, static_cast<Price>(i), 10);
+        (void)bbook.add_order(static_cast<OrderId>(i), Side::Buy, static_cast<Price>(i), 10);
     double add_batch = batched_mean_ns(ADD_SAMPLES, cycles_per_ns, [&](size_t i) {
-        bbook.add_order(static_cast<OrderId>(n + 1 + i), Side::Sell, static_cast<Price>(n + 1 + i), 10);
+        (void)bbook.add_order(static_cast<OrderId>(n + 1 + i), Side::Sell, static_cast<Price>(n + 1 + i), 10);
     });
     double cancel_batch = batched_mean_ns(cancel_count, cycles_per_ns, [&](size_t i) {
-        bbook.cancel_order(ids[i]);
+        (void)bbook.cancel_order(ids[i]);
     });
     if (g_emit)
         std::cout << std::left << std::setw(10) << "" << std::setw(42) << "  batched mean (per op)"
@@ -217,7 +216,7 @@ void run_match_benchmark(const char* policy_name, double cycles_per_ns) {
 
     Book book(/*base_price=*/1, /*tick_size=*/1, /*num_levels=*/LEVELS);
     for (size_t i = 0; i < LEVELS; ++i)
-        book.add_order(static_cast<OrderId>(i + 1), Side::Sell, static_cast<Price>(i + 1), 10);
+        (void)book.add_order(static_cast<OrderId>(i + 1), Side::Sell, static_cast<Price>(i + 1), 10);
 
     typename Book::MatchResult mr;
     constexpr size_t SAMPLES = 200;

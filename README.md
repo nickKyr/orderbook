@@ -162,8 +162,8 @@ arbitrary key.
 ### Why the occupancy bitset instead of scanning price levels
 
 Finding the best bid/ask by scanning every price level is O(levels).
-`OccupancyBitset` tracks one bit per level and uses `__builtin_ctzll` /
-`__builtin_clzll` — hardware bit-scan instructions — to find the best
+`OccupancyBitset` tracks one bit per level and uses `std::countr_zero` / 
+`std::countl_zero` — hardware bit-scan instructions — to find the best
 occupied level in one instruction per 64-bit word touched, rather than one
 branch per level.
 
@@ -237,7 +237,7 @@ These are the baseline figures, measured before any of the planned
 optimizations. They're kept as the reference that later changes are compared
 against.
 
-- **Machine:** `<Mac model, chip>`, macOS `<version>`, Apple clang `<version>`, Release build
+- **Machine:** `Apple M2`, macOS `27.0.1`, Apple clang `21.0.0`, Release build
 - **Command:** `./build/benchmark --csv docs/baseline_lookup.csv | tee docs/baseline_lookup.txt`
 - **Figures:** `python3 docs/plot_lookup.py docs/baseline_lookup.csv docs/`
 

@@ -1,8 +1,8 @@
 // rdtsc.hpp
 //
-// Cycle-accurate timing via RDTSCP (serializing, unlike plain RDTSC --
-// it waits for prior instructions to retire before reading the counter,
-// and prevents later instructions from starting early). Includes a
+// Cycle-accurate timing via RDTSCP (waits for earlier instructions
+// to finish before reading the counter; later instructions can still
+// start early, so add LFENCE after it for strict measurements). Includes a
 // calibration routine to convert cycles to nanoseconds, since the TSC
 // frequency isn't the same as the CPU's dynamic clock speed and varies
 // by machine.
@@ -23,7 +23,7 @@ inline uint64_t rdtsc() {
 // portable. Reports std::chrono nanoseconds directly instead of cycles.
 inline uint64_t rdtsc() {
     return static_cast<uint64_t>(
-        std::chrono::high_resolution_clock::now().time_since_epoch().count());
+        std::chrono::steady_clock::now().time_since_epoch().count());
 }
 #endif
 

@@ -28,6 +28,7 @@
 #include <atomic>
 #include <vector>
 #include <iostream>
+#include <mutex>
 
 enum class EventType : uint8_t { Add, Cancel, Trade };
 
@@ -39,14 +40,12 @@ struct MarketDataEvent {
     Qty       qty;
 };
 
-// Production default: unordered_map-based lookup. See bench/benchmark.cpp
+// Production default: unordered_map-based lookup. See src/benchmark.cpp
 // for why this (and not a linked list, and not necessarily a direct array)
 // is the right default absent a guarantee that IDs are sequential.
 using Book = OrderBook<HashMapLookup>;
 
-// Always-on check. The demo used assert(), but the default Release build
-// defines NDEBUG, which compiles every assert() away -- "All checks passed"
-// was printed without anything being checked.
+// Always-on check: assert() is compiled out in Release builds (NDEBUG).
 static int g_failures = 0;
 static void check(bool ok, const char* what) {
     if (!ok) { std::cerr << "CHECK FAILED: " << what << "\n"; ++g_failures; }
@@ -64,6 +63,7 @@ int main() {
     // LOCK-prefixed read-modify-write buys nothing with a single writer).
     std::atomic<uint64_t> events_applied{0};
     std::atomic<uint64_t> fills_total{0};
+    uint64_t rejected = 0; // engine thread only; read after join()
 
     // Scripted sequence -- delivered through the SPSC queue. With exactly
     // one producer, the engine applies these in this exact order, so the
@@ -97,8 +97,8 @@ int main() {
             MarketDataEvent ev;
             if (events.pop(ev)) {
                 switch (ev.type) {
-                    case EventType::Add:    book.add_order(ev.id, ev.side, ev.price, ev.qty); break;
-                    case EventType::Cancel: book.cancel_order(ev.id); break;
+                    case EventType::Add:    if (!book.add_order(ev.id, ev.side, ev.price, ev.qty)) ++rejected; break;
+                    case EventType::Cancel: if (!book.cancel_order(ev.id)) ++rejected; break;
                     case EventType::Trade: {
                         // match() stops when its fill buffer is full and
                         // returns what's left; keep going until it's done.
@@ -117,11 +117,16 @@ int main() {
                 // few nanoseconds, once per event. The snapshot is built
                 // outside the lock; every field is rewritten each time.
                 const TopOfBook tob = make_top_of_book(book);
-                snapshot_lock.lock();
-                snapshot = tob;
-                snapshot_lock.unlock();
-            } else if (feed_done.load(std::memory_order_acquire) && applied == script.size()) {
+                {
+                    std::lock_guard<Spinlock> guard(snapshot_lock);
+                    snapshot = tob;
+                }
+            }
+            else if (feed_done.load(std::memory_order_acquire) && applied == script.size()) {
                 break;
+            }
+            else {
+                OB_CPU_PAUSE();   // queue empty
             }
         }
     });
@@ -129,15 +134,18 @@ int main() {
     feed_thread.join();
     engine_thread.join();
 
-    snapshot_lock.lock();
-    const TopOfBook read_copy = snapshot;
-    snapshot_lock.unlock();
+    TopOfBook read_copy;
+    {
+        std::lock_guard<Spinlock> guard(snapshot_lock);
+        read_copy = snapshot;
+    }
 
     check(book.best_bid() == 9999, "best bid is 9999");
     check(book.qty_at(Side::Buy, 9999) == 25, "25 lots bid at 9999");
     check(book.qty_at(Side::Sell, 10002) == 30, "30 lots offered at 10002");
     check(fills_total.load() == 2, "2 fills");
     check(events_applied.load() == script.size(), "every event applied");
+    check(rejected == 0, "no event rejected");
     // The snapshot a strategy thread reads must match the book exactly.
     check(read_copy.has_bid && read_copy.bid_price == 9999 && read_copy.bid_qty == 25, "snapshot bid 9999 x 25");
     check(read_copy.has_ask && read_copy.ask_price == 10002 && read_copy.ask_qty == 30, "snapshot ask 10002 x 30");

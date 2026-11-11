@@ -1,8 +1,7 @@
 // thread_utils.hpp
 //
-// Thread pinning via native_handle() / pthread_setaffinity_np. Linux-only;
-// no portable standard API exists for this, which is exactly why
-// std::thread exposes native_handle() at all.
+// Thread pinning via pthread_setaffinity_np on the calling thread.
+// Linux-only: there is no portable standard API for this.
 
 #pragma once
 
@@ -13,6 +12,7 @@
 
 inline bool pin_this_thread_to_core(int core_id) {
 #if defined(__linux__)
+    if (core_id < 0 || core_id >= CPU_SETSIZE) return false;
     cpu_set_t cpuset;
     CPU_ZERO(&cpuset);
     CPU_SET(core_id, &cpuset);

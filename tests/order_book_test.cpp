@@ -1,10 +1,4 @@
-// Characterization tests for OrderBook: they pin down how the code behaves
-// TODAY, so later refactors and optimizations can't silently change it.
-//
-// Tests named KnownBug_* assert current *buggy* behaviour on purpose. The
-// commit that fixes each bug rewrites its test to assert the fix.
-// Fixed so far: DirectArrayLookup overflow (commit 2), input validation (commit 3),
-// level totals (3b), dropped fills in match() (commit 4), stale snapshot (commit 5).
+// Unit and randomized differential tests for OrderBook, run once per lookup policy.
 
 #include "types.hpp"
 #include "lookup_policies.hpp"
@@ -142,11 +136,10 @@ TYPED_TEST(OrderBookTest, PoolExhaustionIsAnError) {
     EXPECT_TRUE(b.add_order(9, Side::Buy, 10, 1));
 }
 
-// ---- Known bugs: these assert TODAY's wrong behaviour. Fixed in later commits. ----
+// ---- match(): fill buffer and untraded quantity ----
 
 TYPED_TEST(OrderBookTest, MatchStopsWhenFillBufferIsFullAndResumes) {
-    // Before commit 4: after 64 fills match() kept trading and dropped the
-    // extra fills -- 100 resting orders consumed, only 64 reported.
+    // When the fill buffer is full, match() stops and reports the untraded quantity.
     using Book = typename TestFixture::Book;
     auto& b = this->book;
     constexpr std::size_t n = Book::MAX_FILLS + 36;   // 100 orders of 1 lot
@@ -191,7 +184,7 @@ TYPED_TEST(OrderBookTest, ExactlyMaxFillsIsNotTruncated) {
     EXPECT_EQ(b.best_bid(), 140);
 }
 
-// ---- Input validation (fixed in commit 3) ----
+// ---- Input validation ----
 
 TYPED_TEST(OrderBookTest, RejectsBadInput) {
     auto& b = this->book;
@@ -211,9 +204,8 @@ TYPED_TEST(OrderBookTest, RejectsBadInput) {
 }
 
 TYPED_TEST(OrderBookTest, ExtremePricesAreRejectedWithoutOverflow) {
-    // price - base_price used to be computed in signed int64: INT64_MIN - 100
-    // (or INT64_MAX - (-100)) overflowed, which is undefined behaviour.
-    // Run under -DOB_SANITIZE=address,undefined to see the difference.
+    // Prices at the int64 limits must be rejected without signed overflow
+    // (checked by the -DOB_SANITIZE=address,undefined build).
     constexpr Price kMin = std::numeric_limits<Price>::min();
     constexpr Price kMax64 = std::numeric_limits<Price>::max();
     auto& b = this->book;                                   // base 100
@@ -239,8 +231,7 @@ TYPED_TEST(OrderBookTest, MatchIgnoresNonPositiveQty) {
 }
 
 TYPED_TEST(OrderBookTest, LevelTotalDoesNotWrap) {
-    // With Qty = uint32_t the level total used to be a Qty too: two orders of
-    // 3e9 at one price showed a total of 1,705,032,704. Totals are QtyTotal now.
+    // Level totals are QtyTotal (64-bit): three orders of 2^31 must not wrap a 32-bit sum.
     auto& b = this->book;
     constexpr Qty big = std::numeric_limits<Qty>::max() / 2 + 1;   // 2^31 for uint32_t
     for (OrderId id = 1; id <= 3; ++id) ASSERT_TRUE(b.add_order(id, Side::Buy, 150, big));
@@ -254,7 +245,7 @@ TYPED_TEST(OrderBookTest, LevelTotalDoesNotWrap) {
     EXPECT_EQ(b.best_bid_qty(), QtyTotal{big});
 }
 
-// ---- Top-of-book snapshot (fixed in commit 5) ----
+// ---- Top-of-book snapshot ----
 
 TYPED_TEST(OrderBookTest, SnapshotOfEmptyBookHasNoSides) {
     const TopOfBook t = make_top_of_book(this->book);
@@ -265,8 +256,7 @@ TYPED_TEST(OrderBookTest, SnapshotOfEmptyBookHasNoSides) {
 }
 
 TYPED_TEST(OrderBookTest, SnapshotClearsASideThatEmptied) {
-    // Before commit 5 the demo only overwrote a price while that side was
-    // non-empty: after the last bid left, readers saw the old price with qty 0.
+    // A side that empties must read as empty, not keep its last price.
     auto& b = this->book;
     ASSERT_TRUE(b.add_order(1, Side::Buy, 150, 10));
     ASSERT_TRUE(b.add_order(2, Side::Sell, 160, 7));
@@ -303,11 +293,10 @@ TEST(OrderBookConfig, ConstructorRejectsBadConfiguration) {
     EXPECT_NO_THROW(B(0, 1, 100));
 }
 
-// ---- DirectArrayLookup: bounded, never resizes (fixed in commit 2) ----
+// ---- DirectArrayLookup: bounded, never resizes ----
 
 TEST(DirectArrayLookup, IdZeroAndHugeIdsAreSafe) {
-    // Before: id 0 (< base 1) -> index SIZE_MAX -> resize(0) -> out-of-bounds write,
-    // and a huge id resized the table to (id + 1) entries inside add_order.
+    // Id 0 and very large ids are safe: the table is indexed by id & mask and never grows.
     OrderBook<DirectArrayLookup, 64> b(0, 1, 100);
     EXPECT_TRUE(b.add_order(0, Side::Buy, 10, 1));
     EXPECT_TRUE(b.add_order(1'000'000'000'001ull, Side::Buy, 11, 1));
@@ -343,8 +332,8 @@ TEST(DirectArrayLookup, RejectedAddLeavesBookUnchanged) {
 
 // ---------------------------------------------------------------------------
 // Randomized differential test against a simple, obviously-correct reference
-// (std::map of price -> std::deque of orders). This is the safety net for
-// every later commit: any change in matching, priority or totals fails it.
+// (std::map of price -> std::deque of orders).
+// Any difference in fills, priority, best prices or level totals fails the test.
 // One aggressive order in four sweeps up to 3000 lots, so many need more than
 // MAX_FILLS fills and exercise match()'s stop-and-resume path.
 // ---------------------------------------------------------------------------

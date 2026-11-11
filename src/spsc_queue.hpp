@@ -27,14 +27,14 @@ class SpscQueue { // FIFO
     alignas(kCacheLine) std::atomic<size_t> tail_{0};   // producer-owned; index of the producer
 
 public:
-    bool push(const T& v) {
+    [[nodiscard]] bool push(const T& v) {
         size_t t = tail_.load(std::memory_order_relaxed);
         if (t - head_.load(std::memory_order_acquire) == N) return false;   // full
         buf_[t & (N - 1)] = v;
         tail_.store(t + 1, std::memory_order_release);                       // publish the slot write
         return true;
     }
-    bool pop(T& out) {
+    [[nodiscard]] bool pop(T& out) {
         size_t h = head_.load(std::memory_order_relaxed);
         if (h == tail_.load(std::memory_order_acquire)) return false;        // empty
         out = buf_[h & (N - 1)];
