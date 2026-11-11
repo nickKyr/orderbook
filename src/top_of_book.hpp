@@ -12,12 +12,12 @@
 #include "types.hpp"
 
 struct alignas(64) TopOfBook {
-    Price    bid_price = 0;
-    Price    ask_price = 0;
-    QtyTotal bid_qty   = 0;   // level totals, so QtyTotal (see types.hpp)
-    QtyTotal ask_qty   = 0;
-    bool     has_bid   = false;
-    bool     has_ask   = false;
+    Price bid_price = 0;
+    Price ask_price = 0;
+    QtyTotal bid_qty = 0;   // level totals, so QtyTotal (see types.hpp)
+    QtyTotal ask_qty = 0;
+    bool has_bid = false;
+    bool has_ask = false;
 };
 
 static_assert(sizeof(TopOfBook) == 64, "TopOfBook should occupy exactly one cache line");
@@ -27,7 +27,15 @@ static_assert(sizeof(TopOfBook) == 64, "TopOfBook should occupy exactly one cach
 template <class Book>
 TopOfBook make_top_of_book(const Book& book) {
     TopOfBook t;
-    if (auto bb = book.best_bid()) { t.has_bid = true; t.bid_price = *bb; t.bid_qty = book.best_bid_qty(); }
-    if (auto ba = book.best_ask()) { t.has_ask = true; t.ask_price = *ba; t.ask_qty = book.best_ask_qty(); }
+    if (auto bb = book.best_bid()) {
+        t.has_bid = true;
+        t.bid_price = *bb;
+        t.bid_qty = book.best_bid_qty();
+    }
+    if (auto ba = book.best_ask()) {
+        t.has_ask = true;
+        t.ask_price = *ba;
+        t.ask_qty = book.best_ask_qty();
+    }
     return t;
 }

@@ -23,22 +23,19 @@
 
 class Spinlock {
     std::atomic_flag flag_ = ATOMIC_FLAG_INIT;
-public:
 
+public:
     void lock() {
         // Outer loop: the only place a real (expensive) RMW write happens.
         while (flag_.test_and_set(std::memory_order_acquire)) {
             // Inner loop: spin on a cheap, shared-friendly READ. Multiple
             // spinning threads can hold this cache line in MESI Shared
             // state with zero coherence traffic while nothing changes.
-            while (flag_.test(std::memory_order_relaxed))
-                OB_CPU_PAUSE();
+            while (flag_.test(std::memory_order_relaxed)) OB_CPU_PAUSE();
         }
     }
 
-    bool try_lock() {
-        return !flag_.test_and_set(std::memory_order_acquire);
-    }
+    bool try_lock() { return !flag_.test_and_set(std::memory_order_acquire); }
 
     void unlock() { flag_.clear(std::memory_order_release); }
 };

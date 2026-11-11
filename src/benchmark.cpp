@@ -51,14 +51,10 @@ Stats compute_stats(std::vector<uint64_t> cycles, double cycles_per_ns) {
     size_t n = cycles.size();
     double sum = 0;
     for (auto c : cycles) sum += c;
-    Stats s{
-        cycles.front() / cycles_per_ns,
-        cycles[n / 2] / cycles_per_ns,
-        cycles[static_cast<size_t>(n * 0.99)] / cycles_per_ns,
-        (sum / n) / cycles_per_ns
-    };
+    Stats s{cycles.front() / cycles_per_ns, cycles[n / 2] / cycles_per_ns,
+            cycles[static_cast<size_t>(n * 0.99)] / cycles_per_ns, (sum / n) / cycles_per_ns};
     s.p999_ns = cycles[std::min(n - 1, static_cast<size_t>(n * 0.999))] / cycles_per_ns;
-    s.max_ns  = cycles.back() / cycles_per_ns;
+    s.max_ns = cycles.back() / cycles_per_ns;
     s.samples = n;
     return s;
 }
@@ -69,17 +65,21 @@ bool g_emit = true;   // false during the warm-up pass
 
 void csv_row(const char* op, const char* policy, size_t n, const Stats& s, double batch_mean_ns) {
     if (!g_emit || !g_csv.is_open()) return;
-    const std::string name(policy, std::strcspn(policy, "("));   // "unordered_map (chaining...)" -> "unordered_map "
-    g_csv << op << ',' << name.substr(0, name.find_last_not_of(' ') + 1) << ',' << n << ',' << s.samples << ','
-          << s.min_ns << ',' << s.median_ns << ',' << s.p99_ns << ',' << s.p999_ns << ','
-          << s.max_ns << ',' << s.mean_ns << ',' << batch_mean_ns << '\n';
+    const std::string name(policy,
+                           std::strcspn(policy, "("));   // "unordered_map (chaining...)" -> "unordered_map "
+    g_csv << op << ',' << name.substr(0, name.find_last_not_of(' ') + 1) << ',' << n << ',' << s.samples
+          << ',' << s.min_ns << ',' << s.median_ns << ',' << s.p99_ns << ',' << s.p999_ns << ',' << s.max_ns
+          << ',' << s.mean_ns << ',' << batch_mean_ns << '\n';
 }
 
 // What the clock can resolve. `floor` = smallest non-zero difference between
 // two back-to-back reads (resolution or read overhead, whichever is larger).
 // `quantized` = every difference is a whole multiple of the floor, i.e. the
 // clock ticks coarsely (Apple Silicon: 41.67 ns) rather than per cycle (x86 TSC).
-struct ClockInfo { double floor_ns; bool quantized; };
+struct ClockInfo {
+    double floor_ns;
+    bool quantized;
+};
 ClockInfo measure_clock(double cycles_per_ns) {
     std::vector<uint64_t> d;
     d.reserve(100000);
@@ -92,8 +92,13 @@ ClockInfo measure_clock(double cycles_per_ns) {
     // A coarse clock reported in whole ns reads 41 or 42 for one 41.67 ns tick,
     // so estimate the tick as the mean of the one-tick readings, then check
     // that every reading is a whole number of ticks (to within rounding).
-    double sum = 0; size_t cnt = 0;
-    for (uint64_t x : d) if (x <= f + 1) { sum += static_cast<double>(x); ++cnt; }
+    double sum = 0;
+    size_t cnt = 0;
+    for (uint64_t x : d)
+        if (x <= f + 1) {
+            sum += static_cast<double>(x);
+            ++cnt;
+        }
     const double tick = sum / static_cast<double>(cnt);
     size_t on_grid = 0;
     for (uint64_t x : d) {
@@ -124,13 +129,10 @@ double batched_mean_ns(size_t count, double cycles_per_ns, Op op) {
 
 void print_row(const char* op, const char* policy, size_t n, const Stats& s) {
     if (!g_emit) return;
-    std::cout << std::left  << std::setw(10) << op
-              << std::setw(42) << policy
-              << std::right << std::setw(8)  << n
-              << "   min="    << std::setw(7) << std::fixed << std::setprecision(1) << s.min_ns
-              << "  median="  << std::setw(7) << s.median_ns
-              << "  p99="     << std::setw(8) << s.p99_ns
-              << "  mean="    << std::setw(7) << s.mean_ns << " ns\n";
+    std::cout << std::left << std::setw(10) << op << std::setw(42) << policy << std::right << std::setw(8)
+              << n << "   min=" << std::setw(7) << std::fixed << std::setprecision(1) << s.min_ns
+              << "  median=" << std::setw(7) << s.median_ns << "  p99=" << std::setw(8) << s.p99_ns
+              << "  mean=" << std::setw(7) << s.mean_ns << " ns\n";
 }
 
 // Runs add_order and cancel_order benchmarks for one lookup policy at one
@@ -194,9 +196,8 @@ void run_for_size(const char* policy_name, size_t n, double cycles_per_ns) {
     double add_batch = batched_mean_ns(ADD_SAMPLES, cycles_per_ns, [&](size_t i) {
         (void)bbook.add_order(static_cast<OrderId>(n + 1 + i), Side::Sell, static_cast<Price>(n + 1 + i), 10);
     });
-    double cancel_batch = batched_mean_ns(cancel_count, cycles_per_ns, [&](size_t i) {
-        (void)bbook.cancel_order(ids[i]);
-    });
+    double cancel_batch =
+        batched_mean_ns(cancel_count, cycles_per_ns, [&](size_t i) { (void)bbook.cancel_order(ids[i]); });
     if (g_emit)
         std::cout << std::left << std::setw(10) << "" << std::setw(42) << "  batched mean (per op)"
                   << std::right << std::setw(8) << n << "   add=" << std::setw(8) << add_batch
@@ -250,10 +251,12 @@ int main(int argc, char** argv) {
     std::cout << "cycles_per_ns = " << cycles_per_ns << "\n";
     const ClockInfo clk = measure_clock(cycles_per_ns);
     if (clk.quantized)
-        std::cout << "clock resolution = " << clk.floor_ns << " ns per tick (coarse: single-op values are"
+        std::cout << "clock resolution = " << clk.floor_ns
+                  << " ns per tick (coarse: single-op values are"
                      " tick counts; compare means and batched means)\n\n";
     else
-        std::cout << "timer floor = " << clk.floor_ns << " ns (read overhead included in every per-op sample;"
+        std::cout << "timer floor = " << clk.floor_ns
+                  << " ns (read overhead included in every per-op sample;"
                      " batched means amortize it)\n\n";
 
     // Warm-up pass, discarded: the first book built in a process pays for
@@ -263,15 +266,14 @@ int main(int argc, char** argv) {
     run_for_size<DirectArrayLookup>(DirectArrayLookup::name(), 1000, cycles_per_ns);
     g_emit = true;
 
-    std::cout << std::left << std::setw(10) << "op"
-              << std::setw(42) << "policy"
-              << std::right << std::setw(8) << "book_n" << "\n";
+    std::cout << std::left << std::setw(10) << "op" << std::setw(42) << "policy" << std::right << std::setw(8)
+              << "book_n" << "\n";
     std::cout << std::string(100, '-') << "\n";
 
     for (size_t n : {size_t{100}, size_t{1000}, size_t{5000}, size_t{20000}, size_t{50000}}) {
-        run_for_size<HashMapLookup>   (HashMapLookup::name(),    n, cycles_per_ns);
+        run_for_size<HashMapLookup>(HashMapLookup::name(), n, cycles_per_ns);
         run_for_size<DirectArrayLookup>(DirectArrayLookup::name(), n, cycles_per_ns);
-        run_for_size<LinkedListLookup> (LinkedListLookup::name(), n, cycles_per_ns);
+        run_for_size<LinkedListLookup>(LinkedListLookup::name(), n, cycles_per_ns);
         std::cout << "\n";
     }
 

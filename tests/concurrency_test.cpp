@@ -14,12 +14,12 @@
 TEST(SpscQueue, FullAndEmpty) {
     SpscQueue<int, 4> q;
     int v = 0;
-    EXPECT_FALSE(q.pop(v));                                  // empty
+    EXPECT_FALSE(q.pop(v));   // empty
     for (int i = 0; i < 4; ++i) EXPECT_TRUE(q.push(i));
-    EXPECT_FALSE(q.push(99));                                // full
+    EXPECT_FALSE(q.push(99));   // full
     for (int i = 0; i < 4; ++i) {
         ASSERT_TRUE(q.pop(v));
-        EXPECT_EQ(v, i);                                     // first in, first out
+        EXPECT_EQ(v, i);   // first in, first out
     }
     EXPECT_FALSE(q.pop(v));
 }
@@ -27,7 +27,7 @@ TEST(SpscQueue, FullAndEmpty) {
 TEST(SpscQueue, IndicesWrapAround) {
     SpscQueue<int, 4> q;
     int v = 0;
-    for (int i = 0; i < 1000; ++i) {                         // far more than the capacity
+    for (int i = 0; i < 1000; ++i) {   // far more than the capacity
         ASSERT_TRUE(q.push(i));
         ASSERT_TRUE(q.pop(v));
         ASSERT_EQ(v, i);
@@ -39,12 +39,12 @@ TEST(SpscQueue, TwoThreadsPreserveOrder) {
     auto q = std::make_unique<SpscQueue<uint64_t, 1024>>();
     std::thread producer([&] {
         for (uint64_t i = 0; i < kCount; ++i)
-            while (!q->push(i)) OB_CPU_PAUSE();              // full: wait for the consumer
+            while (!q->push(i)) OB_CPU_PAUSE();   // full: wait for the consumer
     });
     uint64_t expected = 0, v = 0;
     while (expected < kCount) {
         if (q->pop(v)) {
-            ASSERT_EQ(v, expected);                          // nothing lost, duplicated or reordered
+            ASSERT_EQ(v, expected);   // nothing lost, duplicated or reordered
             ++expected;
         } else {
             OB_CPU_PAUSE();
@@ -57,7 +57,7 @@ TEST(SpscQueue, TwoThreadsPreserveOrder) {
 TEST(Spinlock, MutualExclusion) {
     constexpr int kThreads = 4, kIters = 100'000;
     Spinlock lock;
-    uint64_t counter = 0;                                    // deliberately not atomic
+    uint64_t counter = 0;   // deliberately not atomic
     std::thread threads[kThreads];
     for (auto& t : threads)
         t = std::thread([&] {
@@ -67,13 +67,13 @@ TEST(Spinlock, MutualExclusion) {
             }
         });
     for (auto& t : threads) t.join();
-    EXPECT_EQ(counter, uint64_t{kThreads} * kIters);         // no lost updates
+    EXPECT_EQ(counter, uint64_t{kThreads} * kIters);   // no lost updates
 }
 
 TEST(Spinlock, TryLock) {
     Spinlock lock;
     EXPECT_TRUE(lock.try_lock());
-    EXPECT_FALSE(lock.try_lock());                           // already held
+    EXPECT_FALSE(lock.try_lock());   // already held
     lock.unlock();
     EXPECT_TRUE(lock.try_lock());
     lock.unlock();

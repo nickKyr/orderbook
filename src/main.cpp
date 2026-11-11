@@ -34,10 +34,10 @@ enum class EventType : uint8_t { Add, Cancel, Trade };
 
 struct MarketDataEvent {
     EventType type;
-    OrderId   id;
-    Side      side;
-    Price     price;
-    Qty       qty;
+    OrderId id;
+    Side side;
+    Price price;
+    Qty qty;
 };
 
 // Production default: unordered_map-based lookup. See src/benchmark.cpp
@@ -48,34 +48,34 @@ using Book = OrderBook<HashMapLookup>;
 // Always-on check: assert() is compiled out in Release builds (NDEBUG).
 static int g_failures = 0;
 static void check(bool ok, const char* what) {
-    if (!ok) { std::cerr << "CHECK FAILED: " << what << "\n"; ++g_failures; }
+    if (!ok) {
+        std::cerr << "CHECK FAILED: " << what << "\n";
+        ++g_failures;
+    }
 }
 
 int main() {
     Book book(/*base_price=*/9000, /*tick_size=*/1, /*num_levels=*/2000);
 
     SpscQueue<MarketDataEvent, 4096> events;
-    Spinlock  snapshot_lock;
+    Spinlock snapshot_lock;
     TopOfBook snapshot;
 
-    std::atomic<bool>     feed_done{false};
+    std::atomic<bool> feed_done{false};
     // Written only by the engine thread (relaxed stores, no fetch_add: a
     // LOCK-prefixed read-modify-write buys nothing with a single writer).
     std::atomic<uint64_t> events_applied{0};
     std::atomic<uint64_t> fills_total{0};
-    uint64_t rejected = 0; // engine thread only; read after join()
+    uint64_t rejected = 0;   // engine thread only; read after join()
 
     // Scripted sequence -- delivered through the SPSC queue. With exactly
     // one producer, the engine applies these in this exact order, so the
     // final state is deterministic and checkable.
     const std::vector<MarketDataEvent> script = {
-        {EventType::Add,    1, Side::Buy,  9998, 100},
-        {EventType::Add,    2, Side::Buy,  9999, 50},
-        {EventType::Add,    3, Side::Buy,  9999, 25},
-        {EventType::Add,    4, Side::Sell, 10001, 40},
-        {EventType::Add,    5, Side::Sell, 10002, 60},
-        {EventType::Cancel, 2, Side::Buy,  0, 0},
-        {EventType::Trade,  0, Side::Buy,  10002, 70},   // aggressive buy, walks 2 levels
+        {EventType::Add, 1, Side::Buy, 9998, 100},   {EventType::Add, 2, Side::Buy, 9999, 50},
+        {EventType::Add, 3, Side::Buy, 9999, 25},    {EventType::Add, 4, Side::Sell, 10001, 40},
+        {EventType::Add, 5, Side::Sell, 10002, 60},  {EventType::Cancel, 2, Side::Buy, 0, 0},
+        {EventType::Trade, 0, Side::Buy, 10002, 70},   // aggressive buy, walks 2 levels
     };
 
     unsigned hw = std::thread::hardware_concurrency();
@@ -97,8 +97,12 @@ int main() {
             MarketDataEvent ev;
             if (events.pop(ev)) {
                 switch (ev.type) {
-                    case EventType::Add:    if (!book.add_order(ev.id, ev.side, ev.price, ev.qty)) ++rejected; break;
-                    case EventType::Cancel: if (!book.cancel_order(ev.id)) ++rejected; break;
+                    case EventType::Add:
+                        if (!book.add_order(ev.id, ev.side, ev.price, ev.qty)) ++rejected;
+                        break;
+                    case EventType::Cancel:
+                        if (!book.cancel_order(ev.id)) ++rejected;
+                        break;
                     case EventType::Trade: {
                         // match() stops when its fill buffer is full and
                         // returns what's left; keep going until it's done.
@@ -121,11 +125,9 @@ int main() {
                     std::lock_guard<Spinlock> guard(snapshot_lock);
                     snapshot = tob;
                 }
-            }
-            else if (feed_done.load(std::memory_order_acquire) && applied == script.size()) {
+            } else if (feed_done.load(std::memory_order_acquire) && applied == script.size()) {
                 break;
-            }
-            else {
+            } else {
                 OB_CPU_PAUSE();   // queue empty
             }
         }
@@ -170,8 +172,10 @@ int main() {
     check(rejected == 0, "no event rejected");
     check(snapshots_read > 0 && inconsistent == 0, "strategy thread saw only consistent snapshots");
     // The snapshot a strategy thread reads must match the book exactly.
-    check(read_copy.has_bid && read_copy.bid_price == 9999 && read_copy.bid_qty == 25, "snapshot bid 9999 x 25");
-    check(read_copy.has_ask && read_copy.ask_price == 10002 && read_copy.ask_qty == 30, "snapshot ask 10002 x 30");
+    check(read_copy.has_bid && read_copy.bid_price == 9999 && read_copy.bid_qty == 25,
+          "snapshot bid 9999 x 25");
+    check(read_copy.has_ask && read_copy.ask_price == 10002 && read_copy.ask_qty == 30,
+          "snapshot ask 10002 x 30");
     if (g_failures) {
         std::cerr << g_failures << " check(s) failed\n";
         return 1;

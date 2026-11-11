@@ -61,9 +61,9 @@ TYPED_TEST(OrderBookTest, RejectsOutOfBandAndDuplicates) {
     ASSERT_TRUE(b.add_order(1, Side::Buy, 150, 10));
     EXPECT_FALSE(b.add_order(1, Side::Sell, 170, 10));   // duplicate id
     EXPECT_EQ(b.qty_at(Side::Sell, 170), 0);
-    EXPECT_FALSE(b.cancel_order(999));                   // unknown id
+    EXPECT_FALSE(b.cancel_order(999));   // unknown id
     EXPECT_TRUE(b.cancel_order(1));
-    EXPECT_FALSE(b.cancel_order(1));                     // double cancel
+    EXPECT_FALSE(b.cancel_order(1));   // double cancel
 }
 
 TYPED_TEST(OrderBookTest, NonUnitTickRejectsOffTickPrices) {
@@ -148,12 +148,12 @@ TYPED_TEST(OrderBookTest, MatchStopsWhenFillBufferIsFullAndResumes) {
     Qty rem = b.match(Side::Buy, 200, static_cast<Qty>(n), this->mr);
     EXPECT_TRUE(this->mr.truncated);
     EXPECT_EQ(this->mr.count, Book::MAX_FILLS);
-    EXPECT_EQ(rem, 36u);                                  // not traded, and not lost
-    EXPECT_EQ(b.qty_at(Side::Sell, 200), 36u);            // the book agrees
+    EXPECT_EQ(rem, 36u);                         // not traded, and not lost
+    EXPECT_EQ(b.qty_at(Side::Sell, 200), 36u);   // the book agrees
     EXPECT_EQ(this->mr.fills[0].resting_id, 1u);
     EXPECT_EQ(this->mr.fills[Book::MAX_FILLS - 1].resting_id, Book::MAX_FILLS);
 
-    rem = b.match(Side::Buy, 200, rem, this->mr);         // caller resumes
+    rem = b.match(Side::Buy, 200, rem, this->mr);   // caller resumes
     EXPECT_FALSE(this->mr.truncated);
     EXPECT_EQ(this->mr.count, 36u);
     EXPECT_EQ(this->mr.fills[0].resting_id, Book::MAX_FILLS + 1);   // continues in time priority
@@ -167,8 +167,8 @@ TYPED_TEST(OrderBookTest, MatchReturnsUntradedQty) {
     ASSERT_TRUE(b.add_order(2, Side::Sell, 205, 10));
     EXPECT_EQ(b.match(Side::Buy, 201, 25, this->mr), 15u);   // limit 201: only the 200 level crosses
     EXPECT_FALSE(this->mr.truncated);
-    EXPECT_EQ(b.match(Side::Buy, 300, 4, this->mr), 0u);     // fully filled
-    EXPECT_EQ(b.match(Side::Buy, 300, 0, this->mr), 0u);     // nothing to do
+    EXPECT_EQ(b.match(Side::Buy, 300, 4, this->mr), 0u);   // fully filled
+    EXPECT_EQ(b.match(Side::Buy, 300, 0, this->mr), 0u);   // nothing to do
     EXPECT_EQ(b.qty_at(Side::Sell, 205), 6u);
 }
 
@@ -188,11 +188,11 @@ TYPED_TEST(OrderBookTest, ExactlyMaxFillsIsNotTruncated) {
 
 TYPED_TEST(OrderBookTest, RejectsBadInput) {
     auto& b = this->book;
-    EXPECT_FALSE(b.add_order(1, Side::Buy, 150, 0));                       // zero qty
+    EXPECT_FALSE(b.add_order(1, Side::Buy, 150, 0));   // zero qty
     if constexpr (std::is_signed_v<Qty>) {
-        EXPECT_FALSE(b.add_order(2, Side::Buy, 151, -50));                 // negative qty
+        EXPECT_FALSE(b.add_order(2, Side::Buy, 151, -50));   // negative qty
     }
-    EXPECT_FALSE(b.add_order(3, static_cast<Side>(7), 152, 10));           // not Buy or Sell
+    EXPECT_FALSE(b.add_order(3, static_cast<Side>(7), 152, 10));   // not Buy or Sell
     EXPECT_FALSE(b.best_bid());
     EXPECT_FALSE(b.best_ask());
     EXPECT_EQ(b.qty_at(Side::Buy, 150), 0);
@@ -208,13 +208,13 @@ TYPED_TEST(OrderBookTest, ExtremePricesAreRejectedWithoutOverflow) {
     // (checked by the -DOB_SANITIZE=address,undefined build).
     constexpr Price kMin = std::numeric_limits<Price>::min();
     constexpr Price kMax64 = std::numeric_limits<Price>::max();
-    auto& b = this->book;                                   // base 100
+    auto& b = this->book;   // base 100
     EXPECT_FALSE(b.add_order(1, Side::Buy, kMin, 1));
     EXPECT_FALSE(b.add_order(2, Side::Sell, kMax64, 1));
     EXPECT_EQ(b.qty_at(Side::Buy, kMin), 0);
     OrderBook<TypeParam, kMax> neg(/*base_price=*/-100, /*tick_size=*/1, /*num_levels=*/1000);
     EXPECT_FALSE(neg.add_order(3, Side::Sell, kMax64, 1));
-    EXPECT_TRUE(neg.add_order(4, Side::Buy, -50, 1));       // negative prices inside the band are fine
+    EXPECT_TRUE(neg.add_order(4, Side::Buy, -50, 1));   // negative prices inside the band are fine
     EXPECT_EQ(neg.best_bid(), -50);
 }
 
@@ -239,7 +239,7 @@ TYPED_TEST(OrderBookTest, LevelTotalDoesNotWrap) {
     EXPECT_EQ(b.best_bid_qty(), QtyTotal{big} * 3);
     ASSERT_TRUE(b.cancel_order(2));
     EXPECT_EQ(b.qty_at(Side::Buy, 150), QtyTotal{big} * 2);
-    b.match(Side::Sell, 150, big, this->mr);                       // fills order 1 exactly
+    b.match(Side::Sell, 150, big, this->mr);   // fills order 1 exactly
     ASSERT_EQ(this->mr.count, 1u);
     EXPECT_EQ(this->mr.fills[0].resting_id, 1u);
     EXPECT_EQ(b.best_bid_qty(), QtyTotal{big});
@@ -268,15 +268,15 @@ TYPED_TEST(OrderBookTest, SnapshotClearsASideThatEmptied) {
     EXPECT_EQ(t.ask_price, 160);
     EXPECT_EQ(t.ask_qty, 7u);
 
-    ASSERT_TRUE(b.cancel_order(1));                    // bid side now empty
+    ASSERT_TRUE(b.cancel_order(1));   // bid side now empty
     t = make_top_of_book(b);
     EXPECT_FALSE(t.has_bid);
-    EXPECT_EQ(t.bid_price, 0);                         // not the stale 150
+    EXPECT_EQ(t.bid_price, 0);   // not the stale 150
     EXPECT_EQ(t.bid_qty, 0u);
     EXPECT_TRUE(t.has_ask);
     EXPECT_EQ(t.ask_price, 160);
 
-    b.match(Side::Buy, 160, 7, this->mr);              // ask side emptied by a trade
+    b.match(Side::Buy, 160, 7, this->mr);   // ask side emptied by a trade
     t = make_top_of_book(b);
     EXPECT_FALSE(t.has_ask);
     EXPECT_EQ(t.ask_price, 0);
@@ -289,7 +289,8 @@ TEST(OrderBookConfig, ConstructorRejectsBadConfiguration) {
     EXPECT_THROW(B(0, /*tick_size=*/0, 100), std::invalid_argument);
     EXPECT_THROW(B(0, /*tick_size=*/-5, 100), std::invalid_argument);
     EXPECT_THROW(B(0, 1, /*num_levels=*/0), std::invalid_argument);
-    EXPECT_THROW(B(0, 1, static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1), std::invalid_argument);
+    EXPECT_THROW(B(0, 1, static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1),
+                 std::invalid_argument);
     EXPECT_NO_THROW(B(0, 1, 100));
 }
 
@@ -307,16 +308,16 @@ TEST(DirectArrayLookup, IdZeroAndHugeIdsAreSafe) {
 }
 
 TEST(DirectArrayLookup, RejectsLiveIdCollisionInsteadOfOverwriting) {
-    DirectArrayLookup d(8);                       // 64 entries
+    DirectArrayLookup d(8);   // 64 entries
     ASSERT_EQ(d.table_size(), 64u);
     ASSERT_TRUE(d.insert(5, 1));
-    EXPECT_FALSE(d.insert(5 + 64, 2));            // same entry, still live
+    EXPECT_FALSE(d.insert(5 + 64, 2));   // same entry, still live
     EXPECT_EQ(d.find(5), 1u);
     EXPECT_FALSE(d.find(5 + 64).has_value());
-    d.erase(5 + 64);                              // erasing a non-resident id is a no-op
+    d.erase(5 + 64);   // erasing a non-resident id is a no-op
     EXPECT_EQ(d.find(5), 1u);
     d.erase(5);
-    EXPECT_TRUE(d.insert(5 + 64, 2));             // entry free again
+    EXPECT_TRUE(d.insert(5 + 64, 2));   // entry free again
 }
 
 TEST(DirectArrayLookup, RejectedAddLeavesBookUnchanged) {
@@ -338,8 +339,15 @@ TEST(DirectArrayLookup, RejectedAddLeavesBookUnchanged) {
 // MAX_FILLS fills and exercise match()'s stop-and-resume path.
 // ---------------------------------------------------------------------------
 struct RefBook {
-    struct O { OrderId id; Qty qty; };
-    struct F { OrderId id; Qty q; Price p; };
+    struct O {
+        OrderId id;
+        Qty qty;
+    };
+    struct F {
+        OrderId id;
+        Qty q;
+        Price p;
+    };
     std::map<Price, std::deque<O>> bids, asks;
     std::unordered_map<OrderId, std::pair<Side, Price>> where;
 
@@ -353,7 +361,10 @@ struct RefBook {
         auto& m = it->second.first == Side::Buy ? bids : asks;
         auto& dq = m[it->second.second];
         for (auto d = dq.begin(); d != dq.end(); ++d)
-            if (d->id == id) { dq.erase(d); break; }
+            if (d->id == id) {
+                dq.erase(d);
+                break;
+            }
         if (dq.empty()) m.erase(it->second.second);
         where.erase(it);
         return true;
@@ -369,19 +380,27 @@ struct RefBook {
                 fills.push_back({dq.front().id, t, lvl->first});
                 q -= t;
                 dq.front().qty -= t;
-                if (dq.front().qty == 0) { where.erase(dq.front().id); dq.pop_front(); }
+                if (dq.front().qty == 0) {
+                    where.erase(dq.front().id);
+                    dq.pop_front();
+                }
             }
             if (dq.empty()) m.erase(lvl);
         }
         return q;
     }
-    std::optional<Price> best_bid() const { return bids.empty() ? std::nullopt : std::optional{bids.rbegin()->first}; }
-    std::optional<Price> best_ask() const { return asks.empty() ? std::nullopt : std::optional{asks.begin()->first}; }
+    std::optional<Price> best_bid() const {
+        return bids.empty() ? std::nullopt : std::optional{bids.rbegin()->first};
+    }
+    std::optional<Price> best_ask() const {
+        return asks.empty() ? std::nullopt : std::optional{asks.begin()->first};
+    }
     QtyTotal total(Side s, Price p) const {
         auto& m = s == Side::Buy ? bids : asks;
         auto it = m.find(p);
         QtyTotal t = 0;
-        if (it != m.end()) for (auto& o : it->second) t += o.qty;
+        if (it != m.end())
+            for (auto& o : it->second) t += o.qty;
         return t;
     }
 };
@@ -431,10 +450,14 @@ void run_differential(uint64_t seed, int ops) {
             const std::size_t k = rng() % live.size();
             const OrderId id = (rng() % 20 == 0) ? next_id + 1000 : live[k];   // sometimes an unknown id
             ASSERT_EQ(book.cancel_order(id), ref.cancel(id));
-            if (id == live[k]) { live[k] = live.back(); live.pop_back(); }
+            if (id == live[k]) {
+                live[k] = live.back();
+                live.pop_back();
+            }
         } else {
             const Side s = (rng() & 1) ? Side::Buy : Side::Sell;
-            const Price lim = s == Side::Buy ? mid + static_cast<Price>(rng() % 30) : mid - static_cast<Price>(rng() % 30);
+            const Price lim =
+                s == Side::Buy ? mid + static_cast<Price>(rng() % 30) : mid - static_cast<Price>(rng() % 30);
             // One aggressive order in four is a large sweep (up to 3000 lots,
             // i.e. often more than MAX_FILLS fills), so the stop-and-resume
             // path of match() is exercised thousands of times per run.
@@ -475,4 +498,4 @@ TYPED_TEST(OrderBookTest, DifferentialVsReference) {
     for (uint64_t seed : {1u, 2u, 3u}) run_differential<TypeParam>(seed, ops);
 }
 
-}  // namespace
+}   // namespace

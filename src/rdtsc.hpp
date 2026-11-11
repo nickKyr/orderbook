@@ -22,8 +22,7 @@ inline uint64_t rdtsc() {
 // Fallback for non-x86 targets: not cycle-accurate, but keeps the harness
 // portable. Reports std::chrono nanoseconds directly instead of cycles.
 inline uint64_t rdtsc() {
-    return static_cast<uint64_t>(
-        std::chrono::steady_clock::now().time_since_epoch().count());
+    return static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
 }
 #endif
 

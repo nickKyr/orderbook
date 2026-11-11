@@ -10,8 +10,8 @@
 #include <cstdint>
 
 using OrderId = uint64_t;
-using Price   = int64_t;
-using Qty     = uint32_t;
+using Price = int64_t;
+using Qty = uint32_t;
 // Sum of many Qty values (a price level's total, a top-of-book size). Wider
 // than Qty so that e.g. two orders of 3e9 at one level don't wrap past 2^32.
 using QtyTotal = uint64_t;
@@ -20,7 +20,7 @@ enum class Side : uint8_t { Buy, Sell };
 
 struct Order {
     OrderId id;
-    Price   price;
-    Qty     qty;
-    Side    side;
+    Price price;
+    Qty qty;
+    Side side;
 };

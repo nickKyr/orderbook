@@ -19,7 +19,7 @@
 inline constexpr size_t kCacheLine = 64;
 
 template <class T, size_t N>
-class SpscQueue { // FIFO
+class SpscQueue {   // FIFO
     static_assert((N & (N - 1)) == 0, "N must be a power of two");
 
     std::array<T, N> buf_;
@@ -31,12 +31,12 @@ public:
         size_t t = tail_.load(std::memory_order_relaxed);
         if (t - head_.load(std::memory_order_acquire) == N) return false;   // full
         buf_[t & (N - 1)] = v;
-        tail_.store(t + 1, std::memory_order_release);                       // publish the slot write
+        tail_.store(t + 1, std::memory_order_release);   // publish the slot write
         return true;
     }
     [[nodiscard]] bool pop(T& out) {
         size_t h = head_.load(std::memory_order_relaxed);
-        if (h == tail_.load(std::memory_order_acquire)) return false;        // empty
+        if (h == tail_.load(std::memory_order_acquire)) return false;   // empty
         out = buf_[h & (N - 1)];
         head_.store(h + 1, std::memory_order_release);
         return true;

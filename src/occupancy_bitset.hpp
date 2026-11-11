@@ -19,25 +19,23 @@
 
 class OccupancyBitset {
     std::vector<uint64_t> words_;
-public:
-    explicit OccupancyBitset(size_t n_levels)
-        : words_((n_levels + 63) / 64, 0) {}
 
-    void set(size_t idx)   { words_[idx >> 6] |=  (uint64_t{1} << (idx & 63)); }
+public:
+    explicit OccupancyBitset(size_t n_levels) : words_((n_levels + 63) / 64, 0) {}
+
+    void set(size_t idx) { words_[idx >> 6] |= (uint64_t{1} << (idx & 63)); }
     void clear(size_t idx) { words_[idx >> 6] &= ~(uint64_t{1} << (idx & 63)); }
 
     // Lowest set bit overall -- best ask (lowest occupied price).
     std::optional<size_t> find_first() const {
         for (size_t w = 0; w < words_.size(); ++w)
-            if (words_[w])
-                return w * 64 + static_cast<size_t>(std::countr_zero(words_[w]));
+            if (words_[w]) return w * 64 + static_cast<size_t>(std::countr_zero(words_[w]));
         return std::nullopt;
     }
     // Highest set bit overall -- best bid (highest occupied price).
     std::optional<size_t> find_last() const {
-        for (size_t w = words_.size(); w-- > 0; )
-            if (words_[w])
-                return w * 64 + 63 - static_cast<size_t>(std::countl_zero(words_[w]));
+        for (size_t w = words_.size(); w-- > 0;)
+            if (words_[w]) return w * 64 + 63 - static_cast<size_t>(std::countl_zero(words_[w]));
         return std::nullopt;
     }
 };
