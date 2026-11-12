@@ -1,20 +1,36 @@
 # Low-Latency Order Book
 [![pipeline status](https://gitlab.com/NikolausK/orderbook/badges/main/pipeline.svg)](https://gitlab.com/NikolausK/orderbook/-/pipelines)
 
-A limit order book containing:
-- pool-allocated storage
-- an array of price levels
-- O(1) best bid/ask: cached per side, backed by an occupancy bitset
-- a zero-allocation match path
-- a three-thread pipeline (feed handler → matching engine → strategy reader):
-a lock-free SPSC ring buffer between the first two,
-and a cache-line-padded snapshot behind a spinlock,
-the only lock in the system, between the last two.
+A limit order book in C++20 (latency-sensitive trading poc):
+no memory allocation on the order path, contiguous data structures
+instead of node-based containers, and a single thread owning the book so it
+needs no locks. It keeps orders in price-time priority, matches incoming orders
+against the opposite side, and publishes the top of book to other threads. Each
+design choice is measured rather than assumed: the repo includes benchmarks
+comparing alternative data structures, and the numbers below come from them.
 
-It also includes a microbenchmark harness that settles, with real numbers,
-which of three OrderId-lookup strategies is actually fastest — including
-a linked list, demonstrating why it's the wrong
-choice for this problem.
+**What's inside**
+
+- **Order book:** orders in a preallocated pool, linked per price level by
+  32-bit indices; price levels in a flat array indexed by price.
+- **O(1) best bid/ask:** the best level of each side is cached and updated on
+  change, backed by an occupancy bitset with hardware bit-scan search.
+- **Allocation-free matching:** fills go into a fixed buffer owned by the caller.
+- **Pluggable order-id lookup:** hash map, direct-indexed array and linked list
+  behind one interface, benchmarked against each other.
+- **Three-thread pipeline:** feed handler → matching engine over a lock-free
+  single-producer/single-consumer ring buffer; a strategy thread reads a
+  cache-line-sized top-of-book snapshot.
+- **Verified:** 89 GoogleTest tests, including a randomized comparison against a
+  reference book; AddressSanitizer, UndefinedBehaviorSanitizer and
+  ThreadSanitizer builds; GitLab CI and pre-commit hooks.
+
+**Results** (Apple M2; details below)
+
+- **Top-of-book read:** 12.3 µs → 1.6 ns at a million price levels, after caching
+  the best level; now independent of the band width ([figure](#top-of-book-read-cached-best-price)).
+- **Order-id lookup:** a linked list costs ~100 µs per cancel at 50,000 resting
+  orders; a hash map or direct array, tens of nanoseconds ([figures](#order-id-lookup-add-and-cancel-vs-book-size)).
 
 ## Contents
 
@@ -270,7 +286,7 @@ two single-writer variables that would otherwise sit 8 bytes apart on one
 cache line, causing the same false-sharing ping-pong described above,
 purely by coincidence of declaration order.
 
-## The lookup-policy question, settled with numbers
+## The lookup-policy question
 
 An earlier version of this project used `std::unordered_map<OrderId,
 uint32_t>` for order lookup and flagged it as a possible weak point (hash
@@ -302,13 +318,18 @@ it's a legitimate real-world option whenever OrderId is assigned
 sequentially by your own system (an OMS or gateway handing out monotonic
 IDs) — a very common case in practice.
 
-### Results
+## Benchmark results
 
-These are the baseline figures, measured before the optimizations (the cached best price came after).
-They're kept as the reference that later changes are compared
+Both benchmarks ran on an Apple M2, macOS 27.0.1, Apple clang 21.0.0, Release
+build. Absolute numbers depend on the machine; the shapes of the curves are the
+reproducible part.
+
+### Order-id lookup: add and cancel vs book size
+
+Measured with `benchmark_lookup`. These figures are the baseline from before
+the optimizations; they're kept as the reference later changes are compared
 against.
 
-- **Machine:** `Apple M2`, macOS `27.0.1`, Apple clang `21.0.0`, Release build
 - **Command:** `./build/benchmark_lookup --csv docs/baseline_lookup.csv | tee docs/baseline_lookup.txt`
 - **Figures:** `python3 docs/plot_lookup.py docs/baseline_lookup.csv docs/`
 
@@ -367,10 +388,8 @@ pays the same O(n) cost for `LinkedListLookup` even on a pure insert), and
 expected result of skipping hashing and bucket indirection entirely when the
 key is already dense and sequential.
 
-### Takeaway
-
-The original instinct — "arrays beat pointer-chasing structures for
-locality" — was correct and is exactly why price levels are an array. It
+**Takeaway.** The original instinct — "arrays beat pointer-chasing structures
+for locality" — was correct and is exactly why price levels are an array. It
 does not transfer to arbitrary-key lookup, where a linked list is a
 regression, not an improvement, and the actual win available is direct
 array indexing when the key permits it, not a linked list under any
@@ -390,7 +409,10 @@ before and after the change:
   <img alt="Top-of-book read cost vs price-band width, before and after caching the best level" src="docs/best_price_vs_band.png">
 </picture>
 
-On an Apple M2 Mac, reading the top of book took 14.6 ns at 1,024 levels and 12.3 µs at a million levels before the change; with the cached best level it takes about 1.6 ns at every width.
+Reading the top of book took 14.6 ns at 1,024 levels and 12.3 µs at a million
+levels before the change; with the cached best level it takes about 1.6 ns at
+every width.
+
 
 ## Known limitations
 
