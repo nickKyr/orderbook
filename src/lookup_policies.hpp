@@ -5,7 +5,7 @@
 // book logic can be benchmarked against each lookup strategy directly --
 // this is what answers "why not a linked list instead of unordered_map":
 // a linked list is O(n) per lookup here, strictly worse, and the
-// benchmark (src/benchmark.cpp) demonstrates exactly how much worse as
+// benchmark (src/benchmark_lookup.cpp) demonstrates exactly how much worse as
 // the book grows. DirectArrayLookup is included as the genuinely faster
 // alternative when order IDs are sequential, which is the realistic case
 // in a system that assigns its own order IDs.

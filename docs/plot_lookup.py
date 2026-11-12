@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Plot the lookup-policy benchmark (src/benchmark.cpp).
+"""Plot the lookup-policy benchmark (src/benchmark_lookup.cpp).
 
-Input: either the CSV written by `./benchmark --csv results.csv`, or the plain
-text that `./benchmark` prints (use --from-log), e.g.
+Input: either the CSV written by `./benchmark_lookup --csv results.csv`, or the plain
+text that `./benchmark_lookup` prints (use --from-log), e.g.
 
-    ./build/benchmark > bench.txt
+    ./build/benchmark_lookup > bench.txt
     python3 docs/plot_lookup.py --from-log bench.txt docs/
-    ./build/benchmark --csv docs/lookup.csv
+    ./build/benchmark_lookup --csv docs/lookup.csv
     python3 docs/plot_lookup.py docs/lookup.csv docs/
 
 Writes, in light and dark variants:
@@ -209,7 +209,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
     ap.add_argument("outdir", nargs="?", default=".")
-    ap.add_argument("--from-log", action="store_true", help="input is ./benchmark text output")
+    ap.add_argument("--from-log", action="store_true", help="input is ./benchmark_lookup text output")
     a = ap.parse_args()
     data = load(a.input, a.from_log)
     tick = detect_tick(data)

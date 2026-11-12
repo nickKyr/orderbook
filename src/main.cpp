@@ -40,7 +40,7 @@ struct MarketDataEvent {
     Qty qty;
 };
 
-// Production default: unordered_map-based lookup. See src/benchmark.cpp
+// Production default: unordered_map-based lookup. See src/benchmark_lookup.cpp
 // for why this (and not a linked list, and not necessarily a direct array)
 // is the right default absent a guarantee that IDs are sequential.
 using Book = OrderBook<HashMapLookup>;

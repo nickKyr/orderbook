@@ -8,7 +8,7 @@
 //
 // Templated on LookupPolicy (see lookup_policies.hpp) so the OrderId ->
 // pool-slot mapping strategy can be swapped and benchmarked independently
-// of everything else -- this is exactly what lets src/benchmark.cpp
+// of everything else -- this is exactly what lets src/benchmark_lookup.cpp
 // compare unordered_map vs a linked list vs direct array indexing without
 // duplicating the book logic three times.
 //

@@ -27,8 +27,8 @@ target_include_directories(orderbook INTERFACE src)
 add_executable(main_demo src/main.cpp)
 target_link_libraries(main_demo PRIVATE orderbook ob_warnings Threads::Threads)
 
-add_executable(benchmark src/benchmark.cpp)
-target_link_libraries(benchmark PRIVATE orderbook ob_warnings)
+add_executable(benchmark_lookup src/benchmark_lookup.cpp)
+target_link_libraries(benchmark_lookup PRIVATE orderbook ob_warnings)
 
 add_executable(benchmark_best_price src/benchmark_best_price.cpp)
 target_link_libraries(benchmark_best_price PRIVATE orderbook ob_warnings)

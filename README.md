@@ -58,7 +58,8 @@ cmake --build build -j
 ./build/unit_tests      # characterization + randomized differential tests
 ctest --test-dir build        # the same tests through CTest
 ./build/main_demo
-./build/benchmark
+./build/benchmark_lookup
+./build/benchmark_best_price
 ```
 
 Sanitizer builds:
@@ -110,10 +111,15 @@ ThreadSanitizer, and the formatting check.
 
 ## Exporting and plotting benchmark results
 
+There are two benchmarks. Each writes a CSV, and a matching script turns it
+into the figures in this README (needs `matplotlib`).
+
+### Lookup policies: add, cancel and match vs book size
+
 ```bash
-./build/benchmark --csv docs/lookup.csv
-python3 docs/plot_lookup.py docs/lookup.csv docs/          # needs matplotlib
-python3 docs/plot_lookup.py --from-log old_output.txt docs/  # plot a saved text run
+./build/benchmark_lookup --csv docs/lookup.csv
+python3 docs/plot_lookup.py docs/lookup.csv docs/            # from the CSV
+python3 docs/plot_lookup.py --from-log old_output.txt docs/  # or from a saved text run
 ```
 
 The CSV has one row per (op, policy, book size): `samples, min, median,
@@ -123,11 +129,39 @@ can resolve. On Apple Silicon the clock ticks every 41.67 ns, so single-op
 medians there are tick counts. The plot script detects the tick and shades
 the region below it.
 
+### Top-of-book read vs price-band width
+
+`benchmark_best_price` times `make_top_of_book()`, the read the engine does
+after every event, on books whose best prices sit in the middle of bands from
+1,024 to 1,048,576 levels. Each measurement times a batch of calls lasting
+about 20 ms and divides, so the coarse Apple clock doesn't matter.
+
+It uses only the book's public API, so the same file can be built against an
+older version of the code to compare before and after a change. The first
+argument labels the rows, the second is the CSV to append to:
+
+```bash
+rm -f docs/best_price.csv                                    # the program appends
+git worktree add ../ob-before <commit>                       # the old code, in a separate folder
+cp src/benchmark_best_price.cpp ../ob-before/src/            # next to the OLD headers
+c++ -std=c++20 -O2 -I../ob-before/src ../ob-before/src/benchmark_best_price.cpp -o /tmp/bench_before
+/tmp/bench_before before docs/best_price.csv
+./build/benchmark_best_price after docs/best_price.csv
+python3 docs/plot_best_price.py docs/best_price.csv docs/
+git worktree remove --force ../ob-before
+```
+
+The copy into `../ob-before/src/` matters: a quoted `#include` looks in the
+compiled file's own folder first, so compiling the file from `src/` would
+always pick up the current headers. The CSV has one row per (variant, band
+width): `variant, band_levels, median_ns, min_ns`.
+
 ## Running
 
 ```bash
 ./build/main_demo     # runs the two-thread pipeline, prints the final book state
-./build/benchmark     # runs the lookup-policy comparison, prints a latency table
+./build/benchmark_lookup    # runs the lookup-policy comparison, prints a latency table
+./build/benchmark_best_price    # runs the best_price
 ./build/unit_tests    # runs the test suite
 ```
 
@@ -285,7 +319,7 @@ optimizations. They're kept as the reference that later changes are compared
 against.
 
 - **Machine:** `Apple M2`, macOS `27.0.1`, Apple clang `21.0.0`, Release build
-- **Command:** `./build/benchmark --csv docs/baseline_lookup.csv | tee docs/baseline_lookup.txt`
+- **Command:** `./build/benchmark_lookup --csv docs/baseline_lookup.csv | tee docs/baseline_lookup.txt`
 - **Figures:** `python3 docs/plot_lookup.py docs/baseline_lookup.csv docs/`
 
 **Methodology.** Each book is pre-populated with `book_n` resting orders, each

@@ -45,7 +45,7 @@ ehthumbs.db
 *.dylib
 *.dll
 main_demo
-benchmark
+benchmark*
 
 # -----------------------------
 # IDEs
