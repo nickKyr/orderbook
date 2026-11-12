@@ -28,12 +28,14 @@ src/
   thread_utils.hpp       Core-pinning helper (Linux)
   rdtsc.hpp              Cycle-accurate timing + cycles-to-ns calibration
   main.cpp               Two-thread pipeline demo (feed -> engine -> snapshot)
-  benchmark.cpp          Microbenchmark across all three lookup policies (--csv export)
+  benchmark_lookup.cpp   Microbenchmark across all three lookup policies (--csv export)
+  benchmark_best_price.cpp Microbenchmark for reading the top of the book
 tests/
   concurrency_test.cpp   SPSC queue and spinlock tests (run under ThreadSanitizer)
   order_book_test.cpp    Unit, known-bug and randomized differential tests (GoogleTest)
 docs/
   plot_lookup.py                             CSV (or saved text run) -> figures
+  plot_best_price.py                         CSV -> figure
   baseline_lookup.csv                        Baseline benchmark data for the figures
   baseline_lookup.txt                        Console output of the same run
   lookup_add_cancel_vs_book_size[_dark].png  Mean add/cancel latency vs book size
@@ -351,6 +353,20 @@ array indexing when the key permits it, not a linked list under any
 circumstance. `HashMapLookup` remains the right *default* absent a
 guarantee that IDs are sequential; `DirectArrayLookup` is the better
 choice when that guarantee holds.
+
+### Top-of-book read: cached best price
+
+Before, `best_bid()`/`best_ask()` scanned the occupancy bitset from the edge of the
+price band, so their cost grew with the band's width. Now the best level of each
+side is cached. Measured with `src/bench_best_price.cpp`, run against the code
+before and after the change:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/best_price_vs_band_dark.png">
+  <img alt="Top-of-book read cost vs price-band width, before and after caching the best level" src="docs/best_price_vs_band.png">
+</picture>
+
+On an Apple M2 Mac, reading the top of book took 14.6 ns at 1,024 levels and 12.3 µs at a million levels before the change; with the cached best level it takes about 1.6 ns at every width.
 
 ## Known limitations
 
