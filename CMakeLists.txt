@@ -30,6 +30,9 @@ target_link_libraries(main_demo PRIVATE orderbook ob_warnings Threads::Threads)
 add_executable(benchmark src/benchmark.cpp)
 target_link_libraries(benchmark PRIVATE orderbook ob_warnings)
 
+add_executable(benchmark_best_price src/benchmark_best_price.cpp)
+target_link_libraries(benchmark_best_price PRIVATE orderbook ob_warnings)
+
 # ---- tests ----
 include(FetchContent)
 FetchContent_Declare(googletest
