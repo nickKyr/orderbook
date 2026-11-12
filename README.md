@@ -6,8 +6,10 @@ A limit order book containing:
 - an array of price levels
 - O(1) best bid/ask: cached per side, backed by an occupancy bitset
 - a zero-allocation match path
-- a two-thread pipeline (feed handler → matching engine) connected by a lock-free SPSC ring buffer, with a
-cache-line-padded snapshot as the only cross-thread lock in the system.
+- a three-thread pipeline (feed handler → matching engine → strategy reader):
+a lock-free SPSC ring buffer between the first two,
+and a cache-line-padded snapshot behind a spinlock,
+the only lock in the system, between the last two.
 
 It also includes a microbenchmark harness that settles, with real numbers,
 which of three OrderId-lookup strategies is actually fastest — including
@@ -18,21 +20,21 @@ choice for this problem.
 
 ```
 src/
-  types.hpp              Core value types: OrderId, Price, Qty, Side, Order
-  occupancy_bitset.hpp   Occupied-level bitset with directional bit-scan search
-  lookup_policies.hpp    HashMapLookup, LinkedListLookup, DirectArrayLookup
-  order_book.hpp         OrderBook<LookupPolicy> -- the book itself
-  spinlock.hpp           TTAS spinlock for the snapshot publish
-  top_of_book.hpp        Cache-line-padded cross-thread snapshot struct
-  spsc_queue.hpp         Lock-free single-producer/single-consumer queue
-  thread_utils.hpp       Core-pinning helper (Linux)
-  rdtsc.hpp              Cycle-accurate timing + cycles-to-ns calibration
-  main.cpp               Two-thread pipeline demo (feed -> engine -> snapshot)
-  benchmark_lookup.cpp   Microbenchmark across all three lookup policies (--csv export)
+  types.hpp                Core value types: OrderId, Price, Qty, Side, Order
+  occupancy_bitset.hpp     Occupied-level bitset with directional bit-scan search
+  lookup_policies.hpp      HashMapLookup, LinkedListLookup, DirectArrayLookup
+  order_book.hpp           OrderBook<LookupPolicy> -- the book itself
+  spinlock.hpp             TTAS spinlock for the snapshot publish
+  top_of_book.hpp          Cache-line-padded cross-thread snapshot struct
+  spsc_queue.hpp           Lock-free single-producer/single-consumer queue
+  thread_utils.hpp         Core-pinning helper (Linux)
+  rdtsc.hpp                Cycle-accurate timing + cycles-to-ns calibration
+  main.cpp                 Two-thread pipeline demo (feed -> engine -> snapshot)
+  benchmark_lookup.cpp     Microbenchmark across all three lookup policies (--csv export)
   benchmark_best_price.cpp Microbenchmark for reading the top of the book
 tests/
-  concurrency_test.cpp   SPSC queue and spinlock tests (run under ThreadSanitizer)
-  order_book_test.cpp    Unit, known-bug and randomized differential tests (GoogleTest)
+  concurrency_test.cpp     SPSC queue and spinlock tests (run under ThreadSanitizer)
+  order_book_test.cpp      Unit and randomized differential tests (GoogleTest)
 docs/
   plot_lookup.py                             CSV (or saved text run) -> figures
   plot_best_price.py                         CSV -> figure
@@ -40,11 +42,11 @@ docs/
   baseline_lookup.txt                        Console output of the same run
   lookup_add_cancel_vs_book_size[_dark].png  Mean add/cancel latency vs book size
   lookup_tail_spread[_dark].png              Median and min..p99 spread per policy
-CMakeLists.txt           Build, tests, sanitizer switch
-.clang-format            Code style, applied on commit
-.pre-commit-config.yaml  Git hooks: format on commit, build and test on push
-.gitlab-ci.yml           CI: Release, ASan+UBSan, TSan, format check
-LICENSE                  MIT license
+CMakeLists.txt             Build, tests, sanitizer switch
+.clang-format              Code style, applied on commit
+.pre-commit-config.yaml    Git hooks: format on commit, build and test on push
+.gitlab-ci.yml             CI: Release, ASan+UBSan, TSan, format check
+LICENSE                    MIT license
 ```
 
 ## Building
@@ -55,7 +57,7 @@ is downloaded by CMake on first configure.
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-./build/unit_tests      # characterization + randomized differential tests
+./build/unit_tests            # unit + randomized differential tests
 ctest --test-dir build        # the same tests through CTest
 ./build/main_demo
 ./build/benchmark_lookup
@@ -74,18 +76,6 @@ cmake --build build-tsan -j && ./build-tsan/main_demo
 Thread pinning (`thread_utils.hpp`) is Linux-only via
 `pthread_setaffinity_np`; it silently no-ops (returns `false`) on other
 platforms, so all targets still build and run.
-
-### Git hooks
-
-Formatting and tests run locally through [pre-commit](https://pre-commit.com):
-
-```bash
-brew install pre-commit clang-format     # once per machine
-pre-commit install                       # once per clone
-```
-
-After that, every commit is formatted with clang-format (`.clang-format`), and every
-push builds the project and runs all tests first. Skip once with `--no-verify`.
 
 ## Development
 
@@ -114,7 +104,7 @@ ThreadSanitizer, and the formatting check.
 There are two benchmarks. Each writes a CSV, and a matching script turns it
 into the figures in this README (needs `matplotlib`).
 
-### Lookup policies: add, cancel and match vs book size
+### Lookup policies: add and cancel vs book size, plus match
 
 ```bash
 ./build/benchmark_lookup --csv docs/lookup.csv
@@ -161,14 +151,13 @@ width): `variant, band_levels, median_ns, min_ns`.
 ```bash
 ./build/main_demo     # runs the two-thread pipeline, prints the final book state
 ./build/benchmark_lookup    # runs the lookup-policy comparison, prints a latency table
-./build/benchmark_best_price    # runs the best_price
+./build/benchmark_best_price    # top-of-book read cost vs price-band width
 ./build/unit_tests    # runs the test suite
 ```
 
-`main_demo` exits non-zero (via `assert`) if the pipeline produces an
-incorrect final book state, so it doubles as a correctness check. A Release
-build defines `NDEBUG`, which disables those assertions; use the Debug or
-sanitizer builds when you want them checked.
+`main_demo` checks the final book state and the snapshot the strategy thread reads,
+with checks that run in every build type (not `assert()`), and exits with status 1 if any fails.
+That makes it a correctness check as well as a demo.
 
 To check for data races, use the ThreadSanitizer build from **Building**
 (`-DOB_SANITIZE=thread`) and run `./build-tsan/main_demo`.
@@ -193,14 +182,15 @@ generates events                                   owns OrderBook exclusively
 The design principle throughout: **push synchronization to the edges.**
 The `OrderBook` itself holds no locks or atomics internally, because
 exactly one thread (the engine) ever touches it. The only shared,
-lock-protected state in the entire system is the four-field `TopOfBook`
+lock-protected state in the entire system is the `TopOfBook`
 snapshot — everything else is either single-writer or lock-free.
 
 All orders are stored in `pool_` which is of type `std::vector<OrderNode>`.
 Orders of the same price level are not stored in a consecutive order,
 but follow a FIFO approach (doubly linked list), jumping from pool_[m]
 to pool_[n] by using the `[]` operator. Vector functions like `erase` and
-`insert` at random locations are not used; elements to be deleted are marked and overwritten by using `[]`.
+`insert` at random locations are not used;
+a removed order’s slot goes back on a free list threaded through the pool, and the next add reuses it.
 
 Another two data structures, `bids_`, `asks_` which are of type `std::vector<PriceLevel>` are used
 for indicating which order in the `pool_` is the first and the last one for a specific price level.
@@ -246,7 +236,7 @@ branch per level.
 The best level of each side is cached in the book. Adding a better level is one comparison;
 when the best level empties, the bitset search starts from that level,
 so it almost always ends in the same 64-bit word.
-best_bid()/best_ask() are a load and a multiply, independent of the band width.
+`best_bid()`/`best_ask()` are a load and a multiply, independent of the band width.
 
 ### Why `match()` takes an output parameter instead of returning `std::vector<Fill>`
 
@@ -264,7 +254,7 @@ in the header catches any future change that would undo this.
 
 ### Why a spinlock (not a mutex) around the snapshot publish
 
-The critical section is four field writes — tens of nanoseconds. A
+The critical section is a single 64-byte copy — tens of nanoseconds. A
 contended mutex costs a futex syscall plus a context switch (roughly
 1–10 µs), which would dwarf the work it protects. A spinlock is
 appropriate here specifically because: the section is short, and the two
@@ -314,8 +304,8 @@ IDs) — a very common case in practice.
 
 ### Results
 
-These are the baseline figures, measured before any of the planned
-optimizations. They're kept as the reference that later changes are compared
+These are the baseline figures, measured before the optimizations (the cached best price came after).
+They're kept as the reference that later changes are compared
 against.
 
 - **Machine:** `Apple M2`, macOS `27.0.1`, Apple clang `21.0.0`, Release build
@@ -392,7 +382,7 @@ choice when that guarantee holds.
 
 Before, `best_bid()`/`best_ask()` scanned the occupancy bitset from the edge of the
 price band, so their cost grew with the band's width. Now the best level of each
-side is cached. Measured with `src/bench_best_price.cpp`, run against the code
+side is cached. Measured with `src/benchmark_best_price.cpp`, run against the code
 before and after the change:
 
 <picture>
@@ -407,14 +397,19 @@ On an Apple M2 Mac, reading the top of book took 14.6 ns at 1,024 levels and 12.
 - Price levels are bounded to a fixed band around `base_price`; a
   production book would widen the window dynamically or use a spillover
   structure for orders far from the touch.
-- `MatchResult::MAX_FILLS` is a fixed demo-sized cap (64); a real system
-  sizes this generously or streams fills instead of batching them.
 - `thread_utils.hpp` pinning is Linux-only.
 - The benchmark's absolute nanosecond numbers are machine- and
   load-dependent; the *shape* of the O(1) vs O(n) comparison is the
   reproducible result, not the exact figures above.
 - On Apple Silicon the 41.67 ns clock can't resolve a single add or cancel;
   use the batched means (CSV column `batch_mean`) there.
+- `add_order` rests an order without matching it (market-data mirror semantics):
+  a crossing order leaves the book crossed. A matching engine needs a
+  match-then-rest entry point.
+- The default `HashMapLookup` allocates one `std::unordered_map` node per order;
+  `DirectArrayLookup` avoids that but requires sequential ids.
+- `main_demo` replays a short scripted event list, not real market data. Replaying
+  NASDAQ TotalView-ITCH 5.0 is planned.
 
 ## License
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plot the top-of-book read cost before/after a change (bench_best_price.cpp).
+"""Plot the top-of-book read cost before/after a change (benchmark_best_price.cpp).
 
     python3 docs/plot_best_price.py docs/best_price.csv docs/
 
