@@ -4,15 +4,16 @@
 #include "lookup_policies.hpp"
 #include "order_book.hpp"
 #include "top_of_book.hpp"
+#include "occupancy_bitset.hpp"
 
 #include <gtest/gtest.h>
-
 #include <algorithm>
 #include <deque>
 #include <limits>
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
@@ -329,6 +330,53 @@ TEST(DirectArrayLookup, RejectedAddLeavesBookUnchanged) {
     // The rejected add must not have leaked a pool slot: all 8 still usable.
     ASSERT_TRUE(b.cancel_order(3));
     for (OrderId id = 1; id <= 8; ++id) EXPECT_TRUE(b.add_order(id, Side::Buy, 10, 1));
+}
+
+// ---- OccupancyBitset ----
+
+TEST(OccupancyBitset, FindNextAndPrevAcrossWordBoundaries) {
+    OccupancyBitset b(200);
+    EXPECT_FALSE(b.find_first());
+    EXPECT_FALSE(b.find_last());
+    EXPECT_FALSE(b.find_next(0));
+    EXPECT_FALSE(b.find_prev(199));
+    for (std::size_t i : {0u, 63u, 64u, 130u, 199u}) b.set(i);
+    EXPECT_EQ(b.find_first(), 0u);
+    EXPECT_EQ(b.find_last(), 199u);
+    EXPECT_EQ(b.find_next(1), 63u);              // same word, masked start
+    EXPECT_EQ(b.find_next(64), 64u);             // exactly on a set bit
+    EXPECT_EQ(b.find_next(65), 130u);            // crosses into the next word
+    EXPECT_EQ(b.find_next(200), std::nullopt);   // past the end
+    EXPECT_EQ(b.find_prev(198), 130u);
+    EXPECT_EQ(b.find_prev(129), 64u);   // crosses into the previous word
+    EXPECT_EQ(b.find_prev(62), 0u);
+    b.clear(0);
+    EXPECT_EQ(b.find_prev(62), std::nullopt);   // nothing below
+    EXPECT_TRUE(b.test(63));
+    EXPECT_FALSE(b.test(0));
+}
+
+TEST(OccupancyBitset, RandomAgainstStdSet) {
+    for (std::size_t n : {1u, 63u, 64u, 65u, 1000u}) {
+        OccupancyBitset b(n);
+        std::set<std::size_t> ref;
+        std::mt19937_64 rng(n);
+        for (int i = 0; i < 20000; ++i) {
+            const std::size_t k = rng() % n;
+            if (rng() & 1) {
+                b.set(k);
+                ref.insert(k);
+            } else {
+                b.clear(k);
+                ref.erase(k);
+            }
+            const std::size_t q = rng() % n;
+            const auto nx = ref.lower_bound(q);   // first >= q
+            ASSERT_EQ(b.find_next(q), nx == ref.end() ? std::nullopt : std::optional{*nx});
+            const auto pv = ref.upper_bound(q);   // first > q; the one before is <= q
+            ASSERT_EQ(b.find_prev(q), pv == ref.begin() ? std::nullopt : std::optional{*std::prev(pv)});
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

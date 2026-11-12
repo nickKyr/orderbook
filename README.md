@@ -4,7 +4,7 @@
 A limit order book containing:
 - pool-allocated storage
 - an array of price levels
-- best-bid/ask via an occupancy bitset (one bit-scan instruction per 64 price levels)
+- O(1) best bid/ask: cached per side, backed by an occupancy bitset
 - a zero-allocation match path
 - a two-thread pipeline (feed handler → matching engine) connected by a lock-free SPSC ring buffer, with a
 cache-line-padded snapshot as the only cross-thread lock in the system.
@@ -19,7 +19,7 @@ choice for this problem.
 ```
 src/
   types.hpp              Core value types: OrderId, Price, Qty, Side, Order
-  occupancy_bitset.hpp   Best-price search via ctz/clz, one word per 64 levels
+  occupancy_bitset.hpp   Occupied-level bitset with directional bit-scan search
   lookup_policies.hpp    HashMapLookup, LinkedListLookup, DirectArrayLookup
   order_book.hpp         OrderBook<LookupPolicy> -- the book itself
   spinlock.hpp           TTAS spinlock for the snapshot publish
@@ -30,8 +30,8 @@ src/
   main.cpp               Two-thread pipeline demo (feed -> engine -> snapshot)
   benchmark.cpp          Microbenchmark across all three lookup policies (--csv export)
 tests/
-  order_book_test.cpp    Unit, known-bug and randomized differential tests (GoogleTest)
   concurrency_test.cpp   SPSC queue and spinlock tests (run under ThreadSanitizer)
+  order_book_test.cpp    Unit, known-bug and randomized differential tests (GoogleTest)
 docs/
   plot_lookup.py                             CSV (or saved text run) -> figures
   baseline_lookup.csv                        Baseline benchmark data for the figures
@@ -39,6 +39,9 @@ docs/
   lookup_add_cancel_vs_book_size[_dark].png  Mean add/cancel latency vs book size
   lookup_tail_spread[_dark].png              Median and min..p99 spread per policy
 CMakeLists.txt           Build, tests, sanitizer switch
+.clang-format            Code style, applied on commit
+.pre-commit-config.yaml  Git hooks: format on commit, build and test on push
+.gitlab-ci.yml           CI: Release, ASan+UBSan, TSan, format check
 LICENSE                  MIT license
 ```
 
@@ -80,6 +83,28 @@ pre-commit install                       # once per clone
 
 After that, every commit is formatted with clang-format (`.clang-format`), and every
 push builds the project and runs all tests first. Skip once with `--no-verify`.
+
+## Development
+
+Formatting and tests run automatically through [pre-commit](https://pre-commit.com):
+
+```bash
+brew install pre-commit clang-format     # once per machine
+pre-commit install                       # once per clone
+```
+
+- **On every commit:** staged C++ files are formatted with clang-format
+  (style in `.clang-format`), and trailing whitespace and missing final
+  newlines are fixed.
+- **On every push:** the project is built and all tests plus `main_demo` run;
+  the push is aborted if anything fails.
+
+Run the hooks by hand with `pre-commit run --all-files`, or skip them once with
+`--no-verify`.
+
+**CI** (`.gitlab-ci.yml`) runs on every push to GitLab: a Release build with all
+tests, the tests under AddressSanitizer + UndefinedBehaviorSanitizer and under
+ThreadSanitizer, and the formatting check.
 
 ## Exporting and plotting benchmark results
 
@@ -181,6 +206,11 @@ Finding the best bid/ask by scanning every price level is O(levels).
 `std::countl_zero` — hardware bit-scan instructions — to find the best
 occupied level in one instruction per 64-bit word touched, rather than one
 branch per level.
+
+The best level of each side is cached in the book. Adding a better level is one comparison;
+when the best level empties, the bitset search starts from that level,
+so it almost always ends in the same 64-bit word.
+best_bid()/best_ask() are a load and a multiply, independent of the band width.
 
 ### Why `match()` takes an output parameter instead of returning `std::vector<Fill>`
 

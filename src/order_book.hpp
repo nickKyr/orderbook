@@ -109,7 +109,7 @@ public:
         PriceLevel& level = level_at(side, idx);
         bool was_empty = level.empty();
         append_to_level(level, slot);
-        if (was_empty) occupancy(side).set(static_cast<size_t>(idx));
+        if (was_empty) on_level_filled(side, static_cast<size_t>(idx));
         return true;
     }
 
@@ -122,7 +122,7 @@ public:
 
         PriceLevel& level = level_at(o.side, idx);
         unlink_from_level(level, slot);
-        if (level.empty()) occupancy(o.side).clear(static_cast<size_t>(idx));
+        if (level.empty()) on_level_emptied(o.side, static_cast<size_t>(idx));
 
         free_node(slot);
         lookup_.erase(id);
@@ -143,9 +143,9 @@ public:
         bool is_buy = (aggressor_side == Side::Buy);
 
         while (qty > 0) {
-            auto idx_opt = is_buy ? ask_occ_.find_first() : bid_occ_.find_last();
-            if (!idx_opt) break;
-            size_t idx = *idx_opt;
+            // The opposite side's best level: a cached index, no search.
+            const size_t idx = is_buy ? best_ask_ : best_bid_;
+            if (idx == kNoLevel) break;
 
             PriceLevel& level = is_buy ? asks_[idx] : bids_[idx];
             Price level_price = index_to_price(idx);
@@ -175,32 +175,26 @@ public:
                 }
                 slot = next_slot;
             }
-            if (level.empty()) occupancy(is_buy ? Side::Sell : Side::Buy).clear(idx);
+            if (level.empty()) on_level_emptied(is_buy ? Side::Sell : Side::Buy, idx);
         }
         return qty;
     }
 
+    // O(1): the best level of each side is cached (see on_level_filled /
+    // on_level_emptied) -- a load and a multiply, no search.
     std::optional<Price> best_bid() const {
-        auto idx = bid_occ_.find_last();
-        return idx ? std::optional{index_to_price(*idx)} : std::nullopt;
+        return best_bid_ == kNoLevel ? std::nullopt : std::optional{index_to_price(best_bid_)};
     }
     std::optional<Price> best_ask() const {
-        auto idx = ask_occ_.find_first();
-        return idx ? std::optional{index_to_price(*idx)} : std::nullopt;
+        return best_ask_ == kNoLevel ? std::nullopt : std::optional{index_to_price(best_ask_)};
     }
     QtyTotal qty_at(Side side, Price price) const {
         int idx = level_index(price);
         if (idx < 0) return 0;
         return (side == Side::Buy) ? bids_[idx].total_qty : asks_[idx].total_qty;
     }
-    QtyTotal best_bid_qty() const {
-        auto i = bid_occ_.find_last();
-        return i ? bids_[*i].total_qty : 0;
-    }
-    QtyTotal best_ask_qty() const {
-        auto i = ask_occ_.find_first();
-        return i ? asks_[*i].total_qty : 0;
-    }
+    QtyTotal best_bid_qty() const { return best_bid_ == kNoLevel ? 0 : bids_[best_bid_].total_qty; }
+    QtyTotal best_ask_qty() const { return best_ask_ == kNoLevel ? 0 : asks_[best_ask_].total_qty; }
 
     static constexpr const char* lookup_name() { return LookupPolicy::name(); }
 
@@ -221,6 +215,13 @@ private:
     std::vector<PriceLevel> bids_,
         asks_;   // index here = (price - base_price_) / tick_size_; level at that index
     OccupancyBitset bid_occ_, ask_occ_;
+
+    // Cached index of the best occupied level per side, or kNoLevel when the
+    // side is empty. Maintained by on_level_filled / on_level_emptied, so
+    // best_bid()/best_ask() and match()'s level walk never search.
+    static constexpr size_t kNoLevel = static_cast<size_t>(-1);
+    size_t best_bid_ = kNoLevel;   // highest occupied bid level
+    size_t best_ask_ = kNoLevel;   // lowest occupied ask level
 
     // for a specific order, pool_[slot] is the node containing that order;
     // Many orders at the same price level are linked together via prev/next in the same pool_ array, not
@@ -253,15 +254,43 @@ private:
         if (tick_size <= 0) throw std::invalid_argument("OrderBook: tick_size must be > 0");
         return tick_size;
     }
+
     static size_t checked_num_levels(size_t n) {
         // level_index() returns int, so the band must fit in an int.
         if (n == 0 || n > static_cast<size_t>(std::numeric_limits<int>::max()))
             throw std::invalid_argument("OrderBook: num_levels must be in [1, INT_MAX]");
         return n;
     }
+
     Price index_to_price(size_t idx) const { return base_price_ + static_cast<Price>(idx) * tick_size_; }
+
     PriceLevel& level_at(Side side, int idx) { return (side == Side::Buy) ? bids_[idx] : asks_[idx]; }
+
     OccupancyBitset& occupancy(Side side) { return (side == Side::Buy) ? bid_occ_ : ask_occ_; }
+
+    // A level went from empty to non-empty: mark it, and it becomes the best
+    // if it beats the cached best (higher bid / lower ask). One comparison.
+    void on_level_filled(Side side, size_t idx) {
+        occupancy(side).set(idx);
+        if (side == Side::Buy) {
+            if (best_bid_ == kNoLevel || idx > best_bid_) best_bid_ = idx;
+        } else {
+            if (best_ask_ == kNoLevel || idx < best_ask_) best_ask_ = idx;
+        }
+    }
+
+    // A level went from non-empty to empty: unmark it, and if it was the best,
+    // search for the next best STARTING FROM IT (not from the end of the band):
+    // usually resolved inside the same 64-bit word with one bit-scan.
+    void on_level_emptied(Side side, size_t idx) {
+        occupancy(side).clear(idx);
+        if (side == Side::Buy) {
+            if (idx == best_bid_)
+                best_bid_ = idx == 0 ? kNoLevel : bid_occ_.find_prev(idx - 1).value_or(kNoLevel);
+        } else {
+            if (idx == best_ask_) best_ask_ = ask_occ_.find_next(idx + 1).value_or(kNoLevel);
+        }
+    }
 
     // Pool management: alloc_node() returns a free slot index, or UINT32_MAX if the pool is exhausted.
     // free_node() returns a slot to the free list. append_to_level() adds a node to the end of a price
