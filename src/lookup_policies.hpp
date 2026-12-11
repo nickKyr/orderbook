@@ -32,6 +32,7 @@ concept OrderIdLookup =
         { cp.contains(id) } -> std::same_as<bool>;
         { cp.find(id) } -> std::same_as<std::optional<uint32_t>>;
         { p.insert(id, slot) } -> std::same_as<bool>;
+        { p.take(id) } -> std::same_as<std::optional<uint32_t>>;
         p.erase(id);
         { P::name() } -> std::convertible_to<const char*>;
     };
@@ -51,14 +52,24 @@ public:
     }
 
     bool contains(OrderId id) const { return map_.find(id) != map_.end(); }
+
     std::optional<uint32_t> find(OrderId id) const {
         auto it = map_.find(id);
         return it == map_.end() ? std::nullopt : std::optional<uint32_t>(it->second);
     }
-    bool insert(OrderId id, uint32_t slot) {
-        map_[id] = slot;
-        return true;
+
+    // One hash probe: inserts only if absent, reports a duplicate via false.
+    bool insert(OrderId id, uint32_t slot) { return map_.try_emplace(id, slot).second; }
+
+    // find + erase in one probe.
+    std::optional<uint32_t> take(OrderId id) {
+        auto it = map_.find(id);
+        if (it == map_.end()) return std::nullopt;
+        const uint32_t slot = it->second;
+        map_.erase(it);   // erase by iterator: no second hash
+        return slot;
     }
+
     void erase(OrderId id) { map_.erase(id); }
 
     static constexpr const char* name() { return "unordered_map (chaining hash map)"; }
@@ -97,9 +108,11 @@ public:
         }
         return std::nullopt;
     }
+
     bool contains(OrderId id) const { return find(id).has_value(); }
 
     bool insert(OrderId id, uint32_t slot) {
+        if (contains(id)) return false;   // O(n), like everything here
         uint32_t idx;
         if (free_head_ != UINT32_MAX) {
             idx = free_head_;
@@ -112,7 +125,9 @@ public:
         head_ = idx;
         return true;
     }
-    void erase(OrderId id) {
+
+    // find + unlink in one walk.
+    std::optional<uint32_t> take(OrderId id) {
         uint32_t* prev_next = &head_;
         uint32_t cur = head_;
         while (cur != UINT32_MAX) {
@@ -120,12 +135,16 @@ public:
                 *prev_next = nodes_[cur].next;
                 nodes_[cur].next = free_head_;
                 free_head_ = cur;
-                return;
+                return nodes_[cur].slot;
             }
             prev_next = &nodes_[cur].next;
             cur = nodes_[cur].next;
         }
+        return std::nullopt;
     }
+
+    void erase(OrderId id) { (void)take(id); }
+
     static constexpr const char* name() { return "linked list (O(n) lookup -- for comparison only)"; }
 };
 
@@ -164,11 +183,13 @@ public:
         : table_(table_size_for(capacity_hint), Entry{kEmpty, UINT32_MAX}), mask_(table_.size() - 1) {}
 
     bool contains(OrderId id) const { return id != kEmpty && table_[id & mask_].key == id; }
+
     std::optional<uint32_t> find(OrderId id) const {
         const Entry& e = table_[id & mask_];
         if (id == kEmpty || e.key != id) return std::nullopt;
         return e.slot;
     }
+
     // false = entry held by another live order (live-id span too wide) or
     // reserved id; the caller must reject the order. Never allocates.
     bool insert(OrderId id, uint32_t slot) {
@@ -177,11 +198,18 @@ public:
         e = Entry{id, slot};
         return true;
     }
-    void erase(OrderId id) {
+
+    std::optional<uint32_t> take(OrderId id) {
         Entry& e = table_[id & mask_];
-        if (e.key == id) e.key = kEmpty;
+        if (id == kEmpty || e.key != id) return std::nullopt;
+        e.key = kEmpty;
+        return e.slot;
     }
+
+    void erase(OrderId id) { (void)take(id); }
+
     size_t table_size() const { return table_.size(); }
+
     static constexpr const char* name() { return "direct array (sequential IDs, no hashing)"; }
 };
 

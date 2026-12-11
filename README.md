@@ -91,6 +91,12 @@ cmake -S . -B build-tsan -DOB_SANITIZE=thread -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-tsan -j && ./build-tsan/main_demo
 ```
 
+Clang-tidy build:
+```bash
+cmake -S . -B build-tidy -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_CXX_COMPILER=clang++
+run-clang-tidy -p build-tidy -quiet 'src/.*\.cpp$'
+```
+
 Thread pinning (`thread_utils.hpp`) is Linux-only via
 `pthread_setaffinity_np`; it silently no-ops (returns `false`) on other
 platforms, so all targets still build and run.

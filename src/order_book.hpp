@@ -93,13 +93,12 @@ public:
         if (side != Side::Buy && side != Side::Sell) return false;
         int idx = level_index(price);
         if (idx < 0) return false;
-        if (lookup_.contains(id)) return false;
 
         uint32_t slot = alloc_node();
         if (slot == UINT32_MAX) return false;
-        // Register the id BEFORE linking the node into its level: a lookup
-        // policy may refuse it (DirectArrayLookup: entry still held by an
-        // older live order), and then nothing must have changed.
+        // Register the id BEFORE linking the node into its level. insert()
+        // rejects a duplicate id (and DirectArrayLookup a cell still held by
+        // an older live order) in the same probe; then nothing has changed.
         if (!lookup_.insert(id, slot)) {
             free_node(slot);
             return false;
@@ -115,7 +114,7 @@ public:
     }
 
     [[nodiscard]] bool cancel_order(OrderId id) {
-        auto slot_opt = lookup_.find(id);
+        auto slot_opt = lookup_.take(id);
         if (!slot_opt) return false;
         uint32_t slot = *slot_opt;
         Order& o = pool_[slot].order;
@@ -126,7 +125,6 @@ public:
         if (level.empty()) on_level_emptied(o.side, static_cast<size_t>(idx));
 
         free_node(slot);
-        lookup_.erase(id);
         return true;
     }
 
