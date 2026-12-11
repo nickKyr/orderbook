@@ -3,12 +3,12 @@
 [![coverage](https://gitlab.com/NikolausK/orderbook/badges/main/coverage.svg)](https://gitlab.com/NikolausK/orderbook/-/pipelines)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
 
-A limit order book in C++20 (latency-sensitive trading poc):
+A limit order book in C++20 (a proof of concept for latency-sensitive trading):
 no memory allocation on the order path, contiguous data structures
 instead of node-based containers, and a single thread owning the book so it
 needs no locks. It keeps orders in price-time priority, matches incoming orders
-against the opposite side, and publishes the top of book to other threads. Each
-design choice is measured rather than assumed: the repo includes benchmarks
+against the opposite side, and publishes the top of book to other threads.
+Each design choice is measured rather than assumed: the repo includes benchmarks
 comparing alternative data structures, and the numbers below come from them.
 
 **What's inside**
@@ -19,13 +19,14 @@ comparing alternative data structures, and the numbers below come from them.
   change, backed by an occupancy bitset with hardware bit-scan search.
 - **Allocation-free matching:** fills go into a fixed buffer owned by the caller.
 - **Pluggable order-id lookup:** hash map, direct-indexed array and linked list
-  behind one interface, benchmarked against each other.
+  behind one interface (a C++20 concept), benchmarked against each other.
 - **Three-thread pipeline:** feed handler → matching engine over a lock-free
   single-producer/single-consumer ring buffer; a strategy thread reads a
   cache-line-sized top-of-book snapshot.
-- **Verified:** 89 GoogleTest tests, including a randomized comparison against a
-  reference book; AddressSanitizer, UndefinedBehaviorSanitizer and
-  ThreadSanitizer builds; GitLab CI and pre-commit hooks.
+- **Verified:** 71 GoogleTest tests, including a randomized comparison against a
+  reference book and a contract test for every lookup policy; AddressSanitizer,
+  UndefinedBehaviorSanitizer and ThreadSanitizer builds; clang-tidy with warnings
+  as errors; line coverage; GitLab CI and pre-commit hooks.
 
 **Results** (Apple M2; details below)
 
@@ -40,14 +41,14 @@ comparing alternative data structures, and the numbers below come from them.
 src/
   types.hpp                Core value types: OrderId, Price, Qty, Side, Order
   occupancy_bitset.hpp     Occupied-level bitset with directional bit-scan search
-  lookup_policies.hpp      HashMapLookup, LinkedListLookup, DirectArrayLookup
+  lookup_policies.hpp      OrderIdLookup concept + HashMapLookup, LinkedListLookup, DirectArrayLookup
   order_book.hpp           OrderBook<LookupPolicy> -- the book itself
   spinlock.hpp             TTAS spinlock for the snapshot publish
   top_of_book.hpp          Cache-line-padded cross-thread snapshot struct
   spsc_queue.hpp           Lock-free single-producer/single-consumer queue
   thread_utils.hpp         Core-pinning helper (Linux)
   rdtsc.hpp                Cycle-accurate timing + cycles-to-ns calibration
-  main.cpp                 Two-thread pipeline demo (feed -> engine -> snapshot)
+  main.cpp                 Three-thread pipeline demo (feed -> engine -> snapshot)
   benchmark_lookup.cpp     Microbenchmark across all three lookup policies (--csv export)
   benchmark_best_price.cpp Microbenchmark for reading the top of the book
 tests/
@@ -63,7 +64,8 @@ docs/
 CMakeLists.txt             Build, tests, sanitizer switch
 .clang-format              Code style, applied on commit
 .pre-commit-config.yaml    Git hooks: format on commit, build and test on push
-.gitlab-ci.yml             CI: Release, ASan+UBSan, TSan, format check
+.gitlab-ci.yml             CI: Release, ASan+UBSan, TSan, format, clang-tidy, coverage
+.clang-tidy Static-analysis checks, run in CI
 LICENSE                    MIT license
 ```
 
@@ -86,16 +88,39 @@ Sanitizer builds:
 
 ```bash
 cmake -S . -B build-asan -DOB_SANITIZE=address,undefined -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-asan -j && ./build-asan/unit_tests
+cmake --build build-asan -j && ctest --test-dir build-asan --output-on-failure
 cmake -S . -B build-tsan -DOB_SANITIZE=thread -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-tsan -j && ./build-tsan/main_demo
+cmake --build build-tsan -j && ctest --test-dir build-tsan --output-on-failure && ./build-tsan/main_demo
 ```
 
-Clang-tidy build:
+Static analysis (clang-tidy; checks and exceptions are in `.clang-tidy`):
+
 ```bash
 cmake -S . -B build-tidy -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_CXX_COMPILER=clang++
 run-clang-tidy -p build-tidy -quiet 'src/.*\.cpp$'
 ```
+
+Only the configure step is needed: clang-tidy reads the compile flags from
+`build-tidy/compile_commands.json`, so re-run it after adding a source file.
+The headers in `src/` are checked through the `.cpp` files that include them;
+the tests are excluded because GoogleTest macros trigger many false positives.
+On macOS, Homebrew's LLVM is not on `PATH`; run
+`$(brew --prefix llvm)/bin/run-clang-tidy -clang-tidy-binary $(brew --prefix llvm)/bin/clang-tidy ...`
+instead. CI uses an older clang-tidy than recent Homebrew, so it runs a
+subset of the checks you get locally.
+
+Coverage (GCC + [gcovr](https://gcovr.com), as in CI):
+
+```bash
+cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug \
+      -DCMAKE_CXX_FLAGS="--coverage -O0" -DCMAKE_EXE_LINKER_FLAGS="--coverage"
+cmake --build build-cov -j && ctest --test-dir build-cov && ./build-cov/main_demo
+mkdir -p coverage
+gcovr --root . build-cov --filter 'src/.*\.hpp$' --print-summary --html-details coverage/index.html
+```
+
+With Apple clang instead of GCC, add `--gcov-executable "xcrun llvm-cov gcov"` to
+the `gcovr` call.
 
 Thread pinning (`thread_utils.hpp`) is Linux-only via
 `pthread_setaffinity_np`; it silently no-ops (returns `false`) on other
@@ -119,9 +144,19 @@ pre-commit install                       # once per clone
 Run the hooks by hand with `pre-commit run --all-files`, or skip them once with
 `--no-verify`.
 
-**CI** (`.gitlab-ci.yml`) runs on every push to GitLab: a Release build with all
-tests, the tests under AddressSanitizer + UndefinedBehaviorSanitizer and under
-ThreadSanitizer, and the formatting check.
+**CI** (`.gitlab-ci.yml`) runs on every push to GitLab:
+
+| Job | What it checks |
+|---|---|
+| `release` | Release build, all tests |
+| `asan-ubsan` | tests under AddressSanitizer + UndefinedBehaviorSanitizer |
+| `tsan` | tests and the demo under ThreadSanitizer |
+| `format` | every C++ file matches `.clang-format` |
+| `clang-tidy` | bugprone, performance and modernize checks on `src/`, warnings as errors |
+| `coverage` | line coverage of `src/` headers; HTML report as a job artifact, Cobertura report shown in merge-request diffs |
+
+Deliberate exceptions to clang-tidy are marked with `NOLINTNEXTLINE(check-name)`
+and a comment giving the reason.
 
 ## Exporting and plotting benchmark results
 
@@ -173,18 +208,23 @@ width): `variant, band_levels, median_ns, min_ns`.
 ## Running
 
 ```bash
-./build/main_demo     # runs the two-thread pipeline, prints the final book state
+./build/main_demo     # runs the three-thread pipeline, prints the final book state
 ./build/benchmark_lookup    # runs the lookup-policy comparison, prints a latency table
 ./build/benchmark_best_price    # top-of-book read cost vs price-band width
 ./build/unit_tests    # runs the test suite
 ```
+
+`main_demo` replays a short deterministic script through the pipeline: five
+adds on two bid and two ask levels, one cancel, and one aggressive buy of 70
+that takes all 40 at 10001 and 30 of the 60 at 10002. Expected final state:
+best bid 9999 × 25, best ask 10002 × 30, 2 fills, no rejected events.
 
 `main_demo` checks the final book state and the snapshot the strategy thread reads,
 with checks that run in every build type (not `assert()`), and exits with status 1 if any fails.
 That makes it a correctness check as well as a demo.
 
 To check for data races, use the ThreadSanitizer build from **Building**
-(`-DOB_SANITIZE=thread`) and run `./build-tsan/main_demo`.
+(`-DOB_SANITIZE=thread`) and run `ctest --test-dir build-tsan` and `./build-tsan/main_demo`.
 
 ## Architecture
 
@@ -209,17 +249,17 @@ exactly one thread (the engine) ever touches it. The only shared,
 lock-protected state in the entire system is the `TopOfBook`
 snapshot — everything else is either single-writer or lock-free.
 
-All orders are stored in `pool_` which is of type `std::vector<OrderNode>`.
-Orders of the same price level are not stored in a consecutive order,
-but follow a FIFO approach (doubly linked list), jumping from pool_[m]
-to pool_[n] by using the `[]` operator. Vector functions like `erase` and
-`insert` at random locations are not used;
-a removed order’s slot goes back on a free list threaded through the pool, and the next add reuses it.
+All orders live in one preallocated pool, `pool_` (`std::vector<OrderNode>`).
+Orders at the same price are not stored next to each other; each `OrderNode`
+holds the 32-bit indices of the previous and next order at its level, forming
+a doubly linked FIFO list inside the pool. Nothing is ever inserted into or
+erased from the vector: a cancelled or filled order's slot goes onto a free
+list threaded through the pool, and the next add reuses it.
 
-Another two data structures, `bids_`, `asks_` which are of type `std::vector<PriceLevel>` are used
-for indicating which order in the `pool_` is the first and the last one for a specific price level.
-If we know the first one (`head`), we know where to start from, this will have an index pointing to the next one (`next`),
-until we reach the last one (`tail`)
+The price levels, `bids_` and `asks_` (`std::vector<PriceLevel>`, one entry per
+price in the band), store each level's `head` and `tail` index and its total
+quantity. Matching starts at `head` (time priority) and follows `next`; a new
+order is appended at `tail`.
 
 ![Order book structure](docs/orderbook_structure.svg)
 
@@ -240,7 +280,7 @@ insert/remove at a known position. `std::list` would allocate one node per
 order; instead, `OrderNode` objects live in a pre-allocated pool
 (`std::vector<>`), linked by `uint32_t` indices rather than
 pointers, with a free list threaded through the same pool, so the pool
-never allocates after startup. (The default `HashMapLookup` still does:
+never allocates after startup. (`HashMapLookup` still does:
 `std::unordered_map` allocates one node per order. See the lookup policies
 below.)
 
@@ -268,6 +308,10 @@ Returning by value means a heap allocation on every aggressive order —
 disqualifying on a hot path. `MatchResult` is a fixed
 `std::array<Fill, 64>` with a count; the caller owns the storage, nothing
 is allocated during matching.
+
+When the 64 slots are full, `match()` sets `truncated` and returns the
+unfilled quantity; the caller calls again with it, so a large order is
+matched in batches and no fill is lost.
 
 ### Why `TopOfBook` is `alignas(64)`
 
@@ -321,6 +365,15 @@ rather than argued:
 | `LinkedListLookup` | walk from head | **O(n)** — included to demonstrate why it's wrong here |
 | `DirectArrayLookup` | fixed table indexed by `id & mask`, full id stored to verify | O(1), no hashing, never resizes |
 
+All three implement one interface, spelled out as a C++20 concept,
+`OrderIdLookup`: `insert`, `find`, `take`, `contains`, `erase` and a static
+`name()`. `OrderBook` is constrained on it, so a policy with a missing or
+mistyped member fails to compile with the unsatisfied requirement named, and
+each policy is checked with `static_assert` where it is defined. The interface
+needs one probe per operation: `insert()` rejects a duplicate id itself (no
+separate `contains()` check), and `take()` finds and removes an entry in the
+same lookup, which `cancel_order` uses.
+
 `DirectArrayLookup` is the one *actually* faster than the hash map, and
 it's a legitimate real-world option whenever OrderId is assigned
 sequentially by your own system (an OMS or gateway handing out monotonic
@@ -334,9 +387,9 @@ reproducible part.
 
 ### Order-id lookup: add and cancel vs book size
 
-Measured with `benchmark_lookup`. These figures are the baseline from before
-the optimizations; they're kept as the reference later changes are compared
-against.
+Measured with `benchmark_lookup`. These figures are a baseline recorded before
+later changes to the lookup interface (single-probe insert and cancel); they're
+kept as the reference those changes are compared against.
 
 - **Command:** `./build/benchmark_lookup --csv docs/baseline_lookup.csv | tee docs/baseline_lookup.txt`
 - **Figures:** `python3 docs/plot_lookup.py docs/baseline_lookup.csv docs/`
@@ -401,8 +454,8 @@ for locality" — was correct and is exactly why price levels are an array. It
 does not transfer to arbitrary-key lookup, where a linked list is a
 regression, not an improvement, and the actual win available is direct
 array indexing when the key permits it, not a linked list under any
-circumstance. `HashMapLookup` remains the right *default* absent a
-guarantee that IDs are sequential; `DirectArrayLookup` is the better
+circumstance. `HashMapLookup` is the right choice absent a guarantee
+that IDs are sequential; `DirectArrayLookup` is the better
 choice when that guarantee holds.
 
 ### Top-of-book read: cached best price
@@ -436,10 +489,15 @@ every width.
 - `add_order` rests an order without matching it (market-data mirror semantics):
   a crossing order leaves the book crossed. A matching engine needs a
   match-then-rest entry point.
-- The default `HashMapLookup` allocates one `std::unordered_map` node per order;
+- `HashMapLookup` allocates one `std::unordered_map` node per order;
   `DirectArrayLookup` avoids that but requires sequential ids.
 - `main_demo` replays a short scripted event list, not real market data. Replaying
   NASDAQ TotalView-ITCH 5.0 is planned.
+- Single instrument: one `OrderBook` holds one symbol. A multi-instrument
+  system keeps one book per instrument, e.g. indexed by the exchange's
+  instrument id (ITCH stock locate).
+- No in-place reduce or modify: changing an order's size is cancel + add,
+  which loses its time priority.
 
 ## License
 
