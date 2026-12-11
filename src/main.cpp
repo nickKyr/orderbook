@@ -43,7 +43,7 @@ struct MarketDataEvent {
 // Production default: unordered_map-based lookup. See src/benchmark_lookup.cpp
 // for why this (and not a linked list, and not necessarily a direct array)
 // is the right default absent a guarantee that IDs are sequential.
-using Book = OrderBook<HashMapLookup>;
+using Book = OrderBook<DirectArrayLookup>;
 
 // Always-on check: assert() is compiled out in Release builds (NDEBUG).
 static int g_failures = 0;
