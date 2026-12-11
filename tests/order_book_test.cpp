@@ -546,4 +546,19 @@ TYPED_TEST(OrderBookTest, DifferentialVsReference) {
     for (uint64_t seed : {1u, 2u, 3u}) run_differential<TypeParam>(seed, ops);
 }
 
+template <class L>
+class LookupContract : public ::testing::Test {};
+using LookupPolicies = ::testing::Types<HashMapLookup, LinkedListLookup, DirectArrayLookup>;
+TYPED_TEST_SUITE(LookupContract, LookupPolicies);
+
+TYPED_TEST(LookupContract, InsertRejectsDuplicateAndTakeRemoves) {
+    TypeParam lookup(64);
+    EXPECT_TRUE(lookup.insert(7, 3));
+    EXPECT_FALSE(lookup.insert(7, 4));                       // duplicate rejected...
+    EXPECT_EQ(lookup.find(7), std::optional<uint32_t>{3});   // ...and not overwritten
+    EXPECT_EQ(lookup.take(7), std::optional<uint32_t>{3});
+    EXPECT_FALSE(lookup.take(7).has_value());   // gone after take
+    EXPECT_FALSE(lookup.contains(7));
+}
+
 }   // namespace
