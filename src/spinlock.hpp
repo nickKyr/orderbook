@@ -22,7 +22,7 @@
 #endif
 
 class Spinlock {
-    std::atomic_flag flag_ = ATOMIC_FLAG_INIT;
+    std::atomic_flag flag_;   // default constructor in C++20
 
 public:
     void lock() {
