@@ -17,6 +17,24 @@
 #include <optional>
 #include <bit>
 #include <cstdint>
+#include <concepts>
+#include <cstddef>
+
+// ---------------------------------------------------------------------------
+// The interface every lookup policy must provide. OrderBook is constrained
+// on this concept, so a policy with a missing or mistyped member fails with
+// "constraints not satisfied" naming the failing requirement, instead of an
+// error deep inside the book's template code.
+// ---------------------------------------------------------------------------
+template <class P>
+concept OrderIdLookup =
+    std::constructible_from<P, std::size_t> && requires(P p, const P cp, OrderId id, uint32_t slot) {
+        { cp.contains(id) } -> std::same_as<bool>;
+        { cp.find(id) } -> std::same_as<std::optional<uint32_t>>;
+        { p.insert(id, slot) } -> std::same_as<bool>;
+        p.erase(id);
+        { P::name() } -> std::convertible_to<const char*>;
+    };
 
 // ---------------------------------------------------------------------------
 // 1. Hash map (chaining) -- the "reasonable default" from the standard
@@ -166,3 +184,8 @@ public:
     size_t table_size() const { return table_.size(); }
     static constexpr const char* name() { return "direct array (sequential IDs, no hashing)"; }
 };
+
+// check each policy
+static_assert(OrderIdLookup<HashMapLookup>);
+static_assert(OrderIdLookup<LinkedListLookup>);
+static_assert(OrderIdLookup<DirectArrayLookup>);

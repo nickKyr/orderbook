@@ -33,6 +33,7 @@
 
 #pragma once
 #include "types.hpp"
+#include "lookup_policies.hpp"
 #include "occupancy_bitset.hpp"
 #include <vector>
 #include <array>
@@ -43,7 +44,7 @@
 #include <limits>
 #include <stdexcept>
 
-template <class LookupPolicy, size_t MaxOrders = (1 << 16)>
+template <OrderIdLookup LookupPolicy, size_t MaxOrders = (1 << 16)>
 class OrderBook {
     // Pool slots are uint32_t and UINT32_MAX means "no slot", so the pool must
     // be non-empty (the constructor calls pool_.back()) and smaller than that.
