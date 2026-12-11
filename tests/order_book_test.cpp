@@ -18,6 +18,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
+#include <memory>
 
 namespace {
 
@@ -559,6 +560,71 @@ TYPED_TEST(LookupContract, InsertRejectsDuplicateAndTakeRemoves) {
     EXPECT_EQ(lookup.take(7), std::optional<uint32_t>{3});
     EXPECT_FALSE(lookup.take(7).has_value());   // gone after take
     EXPECT_FALSE(lookup.contains(7));
+}
+
+template <class L>
+class ReduceReplace : public ::testing::Test {
+protected:
+    using Book = OrderBook<L, 1024>;
+    std::unique_ptr<Book> book = std::make_unique<Book>(9000, 1, 2000);
+    typename Book::MatchResult mr;
+};
+using ReducePolicies = ::testing::Types<HashMapLookup, LinkedListLookup, DirectArrayLookup>;
+TYPED_TEST_SUITE(ReduceReplace, ReducePolicies);
+
+TYPED_TEST(ReduceReplace, ReduceKeepsTimePriority) {
+    auto& b = *this->book;
+    ASSERT_TRUE(b.add_order(1, Side::Sell, 10001, 100));
+    ASSERT_TRUE(b.add_order(2, Side::Sell, 10001, 50));
+    ASSERT_TRUE(b.reduce_order(1, 60));
+    EXPECT_EQ(b.qty_at(Side::Sell, 10001), 90u);
+    EXPECT_EQ(b.match(Side::Buy, 10001, 30, this->mr), 0u);
+    ASSERT_EQ(this->mr.count, 1u);
+    EXPECT_EQ(this->mr.fills[0].resting_id, 1u);   // still first in the queue
+    EXPECT_EQ(this->mr.fills[0].qty, 30u);
+}
+
+TYPED_TEST(ReduceReplace, ReduceToZeroOrBeyondRemoves) {
+    auto& b = *this->book;
+    ASSERT_TRUE(b.add_order(1, Side::Buy, 9990, 40));
+    ASSERT_TRUE(b.add_order(2, Side::Buy, 9995, 10));
+    EXPECT_TRUE(b.reduce_order(1, 40));       // exact
+    EXPECT_FALSE(b.cancel_order(1));          // gone
+    EXPECT_TRUE(b.reduce_order(2, 500));      // more than resting
+    EXPECT_FALSE(b.best_bid().has_value());   // book empty, best bid updated
+}
+
+TYPED_TEST(ReduceReplace, ReduceRejectsBadInput) {
+    auto& b = *this->book;
+    ASSERT_TRUE(b.add_order(1, Side::Buy, 9990, 40));
+    EXPECT_FALSE(b.reduce_order(99, 1));         // unknown id
+    EXPECT_FALSE(b.reduce_order(1, 0));          // zero
+    EXPECT_EQ(b.qty_at(Side::Buy, 9990), 40u);   // untouched
+}
+
+TYPED_TEST(ReduceReplace, ReplaceLosesPriority) {
+    auto& b = *this->book;
+    ASSERT_TRUE(b.add_order(3, Side::Buy, 9990, 10));
+    ASSERT_TRUE(b.add_order(4, Side::Buy, 9990, 20));
+    ASSERT_TRUE(b.replace_order(3, 5, 9990, 10));   // same price, new id
+    EXPECT_EQ(b.match(Side::Sell, 9990, 20, this->mr), 0u);
+    EXPECT_EQ(this->mr.fills[0].resting_id, 4u);   // 4 now ahead of the replaced order
+    EXPECT_EQ(b.qty_at(Side::Buy, 9990), 10u);
+}
+
+TYPED_TEST(ReduceReplace, ReplaceMovesPriceAndRejectsLeaveOldIntact) {
+    auto& b = *this->book;
+    ASSERT_TRUE(b.add_order(5, Side::Buy, 9990, 10));
+    ASSERT_TRUE(b.add_order(7, Side::Buy, 9980, 1));
+    EXPECT_FALSE(b.replace_order(5, 6, 5, 10));       // price out of band
+    EXPECT_FALSE(b.replace_order(5, 6, 9995, 0));     // zero qty
+    EXPECT_FALSE(b.replace_order(5, 7, 9995, 10));    // new id already live
+    EXPECT_FALSE(b.replace_order(42, 43, 9995, 1));   // unknown old id
+    EXPECT_EQ(b.qty_at(Side::Buy, 9990), 10u);        // old order untouched
+    ASSERT_TRUE(b.replace_order(5, 5, 9995, 15));     // same id, new price and size
+    EXPECT_EQ(*b.best_bid(), 9995);
+    EXPECT_EQ(b.best_bid_qty(), 15u);
+    EXPECT_EQ(b.qty_at(Side::Buy, 9990), 0u);
 }
 
 }   // namespace

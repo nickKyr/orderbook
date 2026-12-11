@@ -128,6 +128,42 @@ public:
         return true;
     }
 
+    // Reduce a resting order by `by` shares, keeping its place in the queue
+    // (the exchange rule for size decreases; ITCH 'X' partial cancel and
+    // 'E' execution). Reducing by its whole remaining size, or more,
+    // removes it like cancel_order(). One lookup probe; no relinking, and
+    // the best price can't change because the level stays non-empty.
+    [[nodiscard]] bool reduce_order(OrderId id, Qty by) {
+        if (by == 0) return false;
+        const auto slot_opt = lookup_.find(id);
+        if (!slot_opt) return false;
+        Order& o = pool_[*slot_opt].order;
+        if (by >= o.qty) return cancel_order(id);   // rare path: second probe is fine
+        o.qty -= by;
+        level_at(o.side, level_index(o.price)).total_qty -= by;
+        return true;
+    }
+
+    // Change price and/or size by replacing the order (ITCH 'U'): the old
+    // order is removed and the new one joins the BACK of its level, so it
+    // loses time priority, as on an exchange. Side is kept. Everything that
+    // can be checked is checked first, so a rejected replace leaves the old
+    // order untouched. new_id may equal old_id.
+    [[nodiscard]] bool replace_order(OrderId old_id, OrderId new_id, Price new_price, Qty new_qty) {
+        const auto slot_opt = lookup_.find(old_id);
+        if (!slot_opt) return false;
+        if (new_qty == 0 || level_index(new_price) < 0) return false;
+        if (new_id != old_id && lookup_.contains(new_id)) return false;
+        const Order old = pool_[*slot_opt].order;   // copy: the node is freed below
+        (void)cancel_order(old_id);                 // can't fail, found above
+        if (add_order(new_id, old.side, new_price, new_qty)) return true;
+        // Only if the lookup policy refuses new_id (DirectArrayLookup: its
+        // cell is held by another live order). Put the old order back; it
+        // rejoins its level at the back.
+        (void)add_order(old.id, old.side, old.price, old.qty);
+        return false;
+    }
+
     // Zero-allocation match against the opposite side, up to limit_price.
     // Fills go into the caller-provided MatchResult (no heap traffic).
     //

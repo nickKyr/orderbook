@@ -1,6 +1,5 @@
 # Low-Latency Order Book
-[![pipeline status](https://gitlab.com/NikolausK/orderbook/badges/main/pipeline.svg)](https://gitlab.com/NikolausK/orderbook/-/pipelines)
-[![coverage](https://gitlab.com/NikolausK/orderbook/badges/main/coverage.svg)](https://gitlab.com/NikolausK/orderbook/-/pipelines)
+[![CI](https://github.com/nickKyr/orderbook/actions/workflows/ci.yml/badge.svg)](https://github.com/nickKyr/orderbook/actions/workflows/ci.yml)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
 
 A limit order book in C++20 (a proof of concept for latency-sensitive trading):
@@ -15,6 +14,7 @@ comparing alternative data structures, and the numbers below come from them.
 
 - **Order book:** orders in a preallocated pool, linked per price level by
   32-bit indices; price levels in a flat array indexed by price.
+  Reduce keeps time priority, and replace loses it, as on an exchange.
 - **O(1) best bid/ask:** the best level of each side is cached and updated on
   change, backed by an occupancy bitset with hardware bit-scan search.
 - **Allocation-free matching:** fills go into a fixed buffer owned by the caller.
@@ -23,7 +23,7 @@ comparing alternative data structures, and the numbers below come from them.
 - **Three-thread pipeline:** feed handler → matching engine over a lock-free
   single-producer/single-consumer ring buffer; a strategy thread reads a
   cache-line-sized top-of-book snapshot.
-- **Verified:** 71 GoogleTest tests, including a randomized comparison against a
+- **Verified:** 86 GoogleTest tests, including a randomized comparison against a
   reference book and a contract test for every lookup policy; AddressSanitizer,
   UndefinedBehaviorSanitizer and ThreadSanitizer builds; clang-tidy with warnings
   as errors; line coverage; GitLab CI and pre-commit hooks.
@@ -496,8 +496,6 @@ every width.
 - Single instrument: one `OrderBook` holds one symbol. A multi-instrument
   system keeps one book per instrument, e.g. indexed by the exchange's
   instrument id (ITCH stock locate).
-- No in-place reduce or modify: changing an order's size is cancel + add,
-  which loses its time priority.
 
 ## License
 
