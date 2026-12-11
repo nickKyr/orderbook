@@ -122,7 +122,7 @@ int main() {
                 // outside the lock; every field is rewritten each time.
                 const TopOfBook tob = make_top_of_book(book);
                 {
-                    std::lock_guard<Spinlock> guard(snapshot_lock);
+                    std::scoped_lock guard(snapshot_lock);
                     snapshot = tob;
                 }
             } else if (feed_done.load(std::memory_order_acquire) && applied == script.size()) {
@@ -142,7 +142,7 @@ int main() {
         do {
             TopOfBook t;
             {
-                std::lock_guard<Spinlock> guard(snapshot_lock);
+                std::scoped_lock guard(snapshot_lock);
                 t = snapshot;
             }
             ++snapshots_read;
@@ -160,7 +160,7 @@ int main() {
 
     TopOfBook read_copy;
     {
-        std::lock_guard<Spinlock> guard(snapshot_lock);
+        std::scoped_lock guard(snapshot_lock);
         read_copy = snapshot;
     }
 
@@ -185,8 +185,11 @@ int main() {
     std::cout << "Lookup policy: " << Book::lookup_name() << "\n\n";
 
     std::cout << "Final book (read via OrderBook directly):\n";
-    std::cout << "  best bid: " << *book.best_bid() << " x " << book.best_bid_qty() << "\n";
-    std::cout << "  best ask: " << *book.best_ask() << " x " << book.best_ask_qty() << "\n\n";
+    if (const auto bid = book.best_bid())
+        std::cout << "  best bid: " << *bid << " x " << book.best_bid_qty() << "\n";
+    if (const auto ask = book.best_ask())
+        std::cout << "  best ask: " << *ask << " x " << book.best_ask_qty() << "\n";
+    std::cout << "\n";
 
     std::cout << "Final snapshot (read via cross-thread TopOfBook, as a strategy thread would):\n";
     std::cout << "  bid: " << read_copy.bid_price << " x " << read_copy.bid_qty << "\n";

@@ -47,7 +47,7 @@ struct Stats {
 };
 
 Stats compute_stats(std::vector<uint64_t> cycles, double cycles_per_ns) {
-    std::sort(cycles.begin(), cycles.end());
+    std::ranges::sort(cycles);
     size_t n = cycles.size();
     double sum = 0;
     for (auto c : cycles) sum += c;
@@ -60,8 +60,8 @@ Stats compute_stats(std::vector<uint64_t> cycles, double cycles_per_ns) {
 }
 
 // ---- CSV export (optional, --csv <path>) ----------------------------------
-std::ofstream g_csv;
-bool g_emit = true;   // false during the warm-up pass
+std::ofstream g_csv;   // NOLINT(bugprone-throwing-static-initialization)
+bool g_emit = true;    // false during the warm-up pass
 
 void csv_row(const char* op, const char* policy, size_t n, const Stats& s, double batch_mean_ns) {
     if (!g_emit || !g_csv.is_open()) return;
@@ -88,7 +88,7 @@ ClockInfo measure_clock(double cycles_per_ns) {
         while (b == a) b = rdtsc();
         d.push_back(b - a);
     }
-    const uint64_t f = *std::min_element(d.begin(), d.end());
+    const uint64_t f = *std::ranges::min_element(d);
     // A coarse clock reported in whole ns reads 41 or 42 for one 41.67 ns tick,
     // so estimate the tick as the mean of the one-tick readings, then check
     // that every reading is a whole number of ticks (to within rounding).
@@ -174,7 +174,7 @@ void run_for_size(const char* policy_name, size_t n, double cycles_per_ns) {
     size_t cancel_count = std::min<size_t>(n, 500);
     std::vector<OrderId> ids(n);
     for (size_t i = 0; i < n; ++i) ids[i] = static_cast<OrderId>(i + 1);
-    std::mt19937 rng(42);
+    std::mt19937 rng(42);   // NOLINT(bugprone-random-generator-seed)
     std::shuffle(ids.begin(), ids.end(), rng);
 
     std::vector<uint64_t> cancel_cycles;

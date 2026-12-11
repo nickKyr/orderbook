@@ -53,3 +53,40 @@ format:
     - apt-get update -qq && apt-get install -y -qq git > /dev/null
     - pip install -q --root-user-action=ignore pre-commit
     - pre-commit run --all-files --show-diff-on-failure
+
+clang-tidy:
+  stage: test
+  image: ubuntu:24.04
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq cmake clang clang-tidy git > /dev/null
+  script:
+    - cmake -S . -B build-tidy -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_CXX_COMPILER=clang++
+    - run-clang-tidy -p build-tidy -quiet 'src/.*\.cpp$'
+
+coverage:
+  stage: test
+  image: ubuntu:24.04
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq cmake g++ gcovr git > /dev/null
+  script:
+    - cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug
+        -DCMAKE_CXX_FLAGS="--coverage -O0"
+        -DCMAKE_EXE_LINKER_FLAGS="--coverage"
+    - cmake --build build-cov -j
+    - ctest --test-dir build-cov --output-on-failure
+    - ./build-cov/main_demo > /dev/null
+    - mkdir -p coverage
+    - gcovr --root . build-cov
+        --filter 'src/.*\.hpp$'
+        --print-summary
+        --cobertura coverage.xml
+        --html-details coverage/index.html
+  coverage: '/^\s*lines:\s*(\d+(?:\.\d+)?)%/'
+  artifacts:
+    when: always
+    paths:
+      - coverage/
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml

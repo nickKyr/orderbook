@@ -64,8 +64,9 @@ int main(int argc, char** argv) {
             (void)book->add_order(id++, Side::Sell, mid + off, 10);
         }
         std::vector<double> runs;
+        runs.reserve(15);
         for (int r = 0; r < 15; ++r) runs.push_back(ns_per_snapshot(*book));
-        std::sort(runs.begin(), runs.end());
+        std::ranges::sort(runs);
         std::printf("%-8s %12zu %12.2f %12.2f\n", label, width, runs[runs.size() / 2], runs.front());
         if (csv) csv << label << ',' << width << ',' << runs[runs.size() / 2] << ',' << runs.front() << '\n';
     }

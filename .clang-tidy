@@ -1,0 +1,26 @@
+---
+# Static analysis run in CI (job: clang-tidy). Every warning fails the job.
+Checks: >
+  -*,
+  bugprone-*,
+  performance-*,
+  modernize-*,
+  cppcoreguidelines-slicing,
+  readability-container-size-empty,
+  readability-redundant-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-exception-escape,
+  -modernize-use-auto,
+  -modernize-use-trailing-return-type,
+  -modernize-use-nodiscard,
+  -modernize-avoid-c-arrays,
+  -modernize-use-designated-initializers,
+  -bugprone-signed-bitwise,
+  -bugprone-misplaced-widening-cast
+CheckOptions:
+  # size_t -> double in benchmark statistics is intended.
+  - key: bugprone-narrowing-conversions.WarnOnIntegerToFloatingPointNarrowingConversion
+    value: false
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/src/.*'
+...

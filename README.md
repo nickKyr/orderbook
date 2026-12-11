@@ -1,5 +1,7 @@
 # Low-Latency Order Book
 [![pipeline status](https://gitlab.com/NikolausK/orderbook/badges/main/pipeline.svg)](https://gitlab.com/NikolausK/orderbook/-/pipelines)
+[![coverage](https://gitlab.com/NikolausK/orderbook/badges/main/coverage.svg)](https://gitlab.com/NikolausK/orderbook/-/pipelines)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
 
 A limit order book in C++20 (latency-sensitive trading poc):
 no memory allocation on the order path, contiguous data structures

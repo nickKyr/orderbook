@@ -23,7 +23,7 @@ ehthumbs.db
 # CMake / Build
 # -----------------------------
 # Build directories
-/build/
+/build*/
 /CMakeFiles/
 /CMakeCache.txt
 /CMakeScripts/
@@ -34,6 +34,11 @@ ehthumbs.db
 /*.user
 /*.ninja
 /*.log
+
+build-tidy/
+build-cov/
+coverage/
+coverage.xml
 
 # Generated executables
 *.exe
@@ -102,3 +107,6 @@ DerivedData/
 # Generated files
 CTestCostData.txt
 LastTest.log
+__pycache__/
+
+*.csv
