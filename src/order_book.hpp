@@ -144,24 +144,40 @@ public:
         return true;
     }
 
-    // Change price and/or size by replacing the order (ITCH 'U'): the old
-    // order is removed and the new one joins the BACK of its level, so it
-    // loses time priority, as on an exchange. Side is kept. Everything that
-    // can be checked is checked first, so a rejected replace leaves the old
-    // order untouched. new_id may equal old_id.
+    // Change price and/or size by replacing the order (ITCH 'U'): the order
+    // moves to the BACK of its new level, so it loses time priority, as on an
+    // exchange. Side is kept. new_id may equal old_id.
+    //
+    // Every step that can fail happens before the level lists are touched, so
+    // a rejected replace leaves the old order, and its queue position, as they
+    // were. The order keeps its pool slot.
     [[nodiscard]] bool replace_order(OrderId old_id, OrderId new_id, Price new_price, Qty new_qty) {
-        const auto slot_opt = lookup_.find(old_id);
+        const int new_idx = level_index(new_price);
+        if (new_qty == 0 || new_idx < 0) return false;
+        const auto slot_opt = lookup_.take(old_id);
         if (!slot_opt) return false;
-        if (new_qty == 0 || level_index(new_price) < 0) return false;
-        if (new_id != old_id && lookup_.contains(new_id)) return false;
-        const Order old = pool_[*slot_opt].order;   // copy: the node is freed below
-        (void)cancel_order(old_id);                 // can't fail, found above
-        if (add_order(new_id, old.side, new_price, new_qty)) return true;
-        // Only if the lookup policy refuses new_id (DirectArrayLookup: its
-        // cell is held by another live order). Put the old order back; it
-        // rejoins its level at the back.
-        (void)add_order(old.id, old.side, old.price, old.qty);
-        return false;
+        const uint32_t slot = *slot_opt;
+        // Take old_id out first: with DirectArrayLookup both ids may map to
+        // the same cell. insert() refuses a live new_id (or a held cell).
+        if (!lookup_.insert(new_id, slot)) {
+            (void)lookup_.insert(old_id, slot);   // can't be refused: just taken out
+            return false;
+        }
+
+        Order& o = pool_[slot].order;
+        const int old_idx = level_index(o.price);
+        PriceLevel& old_level = level_at(o.side, old_idx);
+        unlink_from_level(old_level, slot);
+        if (old_level.empty()) on_level_emptied(o.side, static_cast<size_t>(old_idx));
+
+        o.id = new_id;
+        o.price = new_price;
+        o.qty = new_qty;
+        PriceLevel& new_level = level_at(o.side, new_idx);
+        const bool was_empty = new_level.empty();
+        append_to_level(new_level, slot);
+        if (was_empty) on_level_filled(o.side, static_cast<size_t>(new_idx));
+        return true;
     }
 
     // Zero-allocation match against the opposite side, up to limit_price.

@@ -23,7 +23,7 @@ comparing alternative data structures, and the numbers below come from them.
 - **Three-thread pipeline:** feed handler → matching engine over a lock-free
   single-producer/single-consumer ring buffer; a strategy thread reads a
   cache-line-sized top-of-book snapshot.
-- **Verified:** 86 GoogleTest tests, including a randomized comparison against a
+- **Verified:** 88 GoogleTest tests, including a randomized comparison against a
   reference book and a contract test for every lookup policy; AddressSanitizer,
   UndefinedBehaviorSanitizer and ThreadSanitizer builds; clang-tidy with warnings
   as errors; line coverage; GitLab CI and pre-commit hooks.

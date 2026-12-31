@@ -333,6 +333,37 @@ TEST(DirectArrayLookup, RejectedAddLeavesBookUnchanged) {
     for (OrderId id = 1; id <= 8; ++id) EXPECT_TRUE(b.add_order(id, Side::Buy, 10, 1));
 }
 
+// Regression: when the lookup refused new_id, replace_order() used to cancel the
+// old order and re-add it at the BACK of its level, losing time priority.
+TEST(DirectArrayLookup, RejectedReplaceKeepsTimePriority) {
+    using Book = OrderBook<DirectArrayLookup, 8>;   // table: 64 entries
+    Book b(0, 1, 100);
+    ASSERT_TRUE(b.add_order(1, Side::Buy, 10, 5));
+    ASSERT_TRUE(b.add_order(2, Side::Buy, 10, 5));
+    ASSERT_TRUE(b.add_order(3, Side::Buy, 9, 5));
+    EXPECT_FALSE(b.replace_order(1, 3 + 64, 11, 7));   // cell held by live order 3
+    EXPECT_EQ(b.best_bid(), 10);
+    EXPECT_EQ(b.qty_at(Side::Buy, 10), 10u);
+
+    Book::MatchResult mr;
+    EXPECT_EQ(b.match(Side::Sell, 10, 5, mr), 0u);
+    ASSERT_EQ(mr.count, 1u);
+    EXPECT_EQ(mr.fills[0].resting_id, 1u);   // still first in the queue
+    EXPECT_TRUE(b.cancel_order(2));
+    EXPECT_TRUE(b.cancel_order(3));
+}
+
+// new_id may map to the very cell old_id holds: the replace itself frees it.
+TEST(DirectArrayLookup, ReplaceIntoOwnCellSucceeds) {
+    OrderBook<DirectArrayLookup, 8> b(0, 1, 100);   // table: 64 entries
+    ASSERT_TRUE(b.add_order(1, Side::Buy, 10, 5));
+    ASSERT_TRUE(b.replace_order(1, 1 + 64, 11, 7));
+    EXPECT_EQ(b.best_bid(), 11);
+    EXPECT_EQ(b.best_bid_qty(), 7u);
+    EXPECT_FALSE(b.cancel_order(1));
+    EXPECT_TRUE(b.cancel_order(1 + 64));
+}
+
 // ---- OccupancyBitset ----
 
 TEST(OccupancyBitset, FindNextAndPrevAcrossWordBoundaries) {
