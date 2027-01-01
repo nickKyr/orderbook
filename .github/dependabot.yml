@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"          # check once a month (on the 1st)
+      day: "monday"                # ignored for monthly; remove if you like
+    rebase-strategy: "disabled"    # don't rebase open PRs after every push to main
+    open-pull-requests-limit: 1    # at most one Dependabot PR open at a time
+    groups:
+      actions:
+        patterns: ["*"]            # all action bumps in one PR
+        applies-to: version-updates
+      actions-security:
+        patterns: ["*"]            # security fixes grouped too
+        applies-to: security-updates
