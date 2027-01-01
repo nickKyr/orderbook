@@ -15,7 +15,7 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
@@ -37,7 +37,7 @@ jobs:
           - name: tsan
             sanitize: thread
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # TSan cannot map its shadow memory with the runner's default ASLR
       # entropy ("unexpected memory mapping"); lower it for this job.
       - name: Reduce ASLR entropy for TSan
@@ -55,7 +55,7 @@ jobs:
   format:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Same clang-format version as the pre-commit hook.
       - name: Install clang-format 18.1.8
         run: pipx install clang-format==18.1.8
@@ -65,7 +65,7 @@ jobs:
   clang-tidy:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install clang-tidy
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang-tidy
       - name: Configure (compile database only)
@@ -76,7 +76,7 @@ jobs:
   coverage:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install gcovr
         run: sudo apt-get update -qq && sudo apt-get install -y -qq gcovr
       - name: Configure
@@ -103,7 +103,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload HTML report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-report
           path: coverage/
